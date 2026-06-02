@@ -2324,6 +2324,22 @@ the `MICROPY_STREAMS_POSIX_API` shim weight.)
 | `amiga.assigns()` resolved-target buffer is 256 bytes (`modamiga.c` line 265), tight for deeply-nested assigns on long-name filesystems | Surfaced during Phase 31 buffer audit | Bump to 1024 if a real-world case hits it; assign targets are usually short. |
 | REPL history file path is 256 bytes (`amiga_history.c` `AMIGA_HISTORY_PATH_MAX`), tight for unusual install locations | Surfaced during Phase 31 buffer audit | Bump to 1024; history file lives in `ENVARC:` by convention so unlikely to hit. |
 
+### Fixed during the smoke test sweep
+
+- **`@micropython.native` binary ops with a small-int literal mostly
+  failed.** `asm_68k_moveq` in `py/asm68k.h` placed the destination
+  data register at bits 10-8 instead of 11-9, so `MOVEQ #1, D2`
+  (wanted opcode `0x7401`) emitted `0x7201` = `MOVEQ #1, D1` —
+  clobbering the wrong register and leaving the intended one stale.
+  Visible as `TypeError: unsupported types for __X__: 'int', ''`
+  for any `<` / `>` / `+` / `-` / `*` against a literal in
+  roughly -64..63, or as a silent wrong-answer for `==` / `!=`
+  (the runtime's small-int fast path turns the corrupted-rhs
+  comparison into a default-false). Fixed in commit `fb1aeab92`;
+  bug had been present since the original 68k native emitter
+  commit (`42beaaeca`, Phase 12). Regression test in
+  `tests/ports/amiga/test_native_emitter_smoke.py`.
+
 ---
 
 ## Testing

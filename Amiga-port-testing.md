@@ -541,6 +541,70 @@ Tooltype values come back as `bytes` (the AmigaOS on-disk
 representation), assignments accept `str` / `bytes` / `None`
 (None ⇒ flag-style entry, no `=` separator).
 
+### Amiga-specific smoke test sweep (June 2026)
+
+After the Phase 39 extmod opt-ins shipped, the port had targeted
+smoke tests for the phase-numbered surfaces (intuition / asl / icon /
+catalog / rexx / platform / os-extensions / hashlib / deflate /
+btree / wallclock time) but most of the older Amiga-specific surface
+had no port-local test. A sweep filled the gap, adding 17 smoke
+tests in `tests/ports/amiga/` that cover the foundational ports of
+the port:
+
+| Test file                              | Surface |
+|----------------------------------------|---------|
+| `test_library_proxy_smoke.py`          | `amiga.Library` + `.fd`-driven trampoline (`_amiga.lib_open` / `lib_call` / `lib_close`) |
+| `test_mem_smoke.py`                    | `_amiga.alloc_vec` / `free_vec`, `peek_b/w/l/bytes`, `poke_b/w/l/bytes`, big-endian byte order, `MEMF_*` constants |
+| `test_amiga_introspection_smoke.py`    | `_amiga.os_version` / `heap_info` / `exists` / `volumes` / `assigns` / `disk_info` / `match` / `imatch` |
+| `test_signal_smoke.py`                 | `_amiga.signal` / `wait_signal` + `SIGBREAKF_CTRL_*` constants |
+| `test_amiga_execute_smoke.py`          | `_amiga.execute` (dos.library `SystemTagList()` wrap) |
+| `test_workbench_smoke.py`              | `_amiga.launched_from_workbench` / `wb_selected_files` / `tooltype` |
+| `test_history_smoke.py`                | REPL history ring buffer (`_amiga.readline_history` / `readline_push_history`) |
+| `test_time_monotonic_smoke.py`         | `time.ticks_ms` / `ticks_us` / `ticks_cpu` / `ticks_add` / `ticks_diff` / `sleep_ms` / `sleep_us` |
+| `test_os_envvar_smoke.py`              | `os.getenv` / `putenv` / `unsetenv` ↔ AmigaDOS `ENV:` + `os.chmod` round-trip via `getprotect` |
+| `test_vfs_smoke.py`                    | `VfsAmiga` file I/O: open r/w/a / b+text, write / read / readline / readlines, seek / tell, ilistdir, stat, rename, mkdir / rmdir / remove, chdir / getcwd, error paths |
+| `test_stdio_smoke.py`                  | `sys.stdin` / `stdout` / `stderr` -- POSIX fd numbers, write direction guards, TextIOWrapper method set |
+| `test_json_smoke.py`                   | Port-local `modjson` -- primitives, composites, whitespace tolerance, string escapes, error paths, `dumps`/`loads` round-trip |
+| `test_socket_smoke.py`                 | `socket` module surface (constants pinned to AmigaOS bsdsocket numbering, OSError when bsdsocket not present) |
+| `test_ssl_smoke.py`                    | `ssl.SSLContext` surface (constants pinned to CPython values, OSError when AmiSSL not present) |
+| `test_urequests_smoke.py`              | Frozen `urequests` -- `_parse_url`, `_quote`, `_urlencode`, verb surface, `Response` class shape |
+| `test_floatconv_smoke.py`              | `ports/amiga/floatconv.c` libgcc / libm wraps (`__floatunsidf` / `__floatdidf` / `__wrap_pow` / `__wrap_tgamma` / `__fixdfsi` / NaN comparison) |
+| `test_native_emitter_smoke.py`         | Regression test for the MOVEQ encoding fix (see below) |
+
+All 17 pass under vamos on the `standard` variant. The
+`test_workbench_smoke.py` / `test_socket_smoke.py` /
+`test_ssl_smoke.py` / `test_amiga_execute_smoke.py` files document
+which assertions only fully exercise on Amiberry / real hardware
+(Workbench launch state, live bsdsocket I/O, live AmiSSL handshakes,
+live SystemTagList command execution) and the test structure accepts
+either the vamos-stub or live-success path so the same file is
+portable to the Amiberry rig.
+
+**Real bug found during the sweep.** While drafting
+`test_native_emitter_smoke.py`, every `@micropython.native` binary
+op against a small-int literal in the range -64..63 was raising
+`TypeError: unsupported types for __X__: 'int', ''` or wandering
+into a vamos invalid-memory crash. Root cause was a one-character
+typo in `py/asm68k.h` `asm_68k_moveq`: the destination data register
+was being placed at bit position 8 instead of 9, so
+`MOVEQ #1, D2` (wanted opcode `0x7401`) was generating `0x7201` =
+`MOVEQ #1, D1`. That clobbered the operand register the lhs was
+about to be loaded into, and the rhs register the binary op
+expected stayed stale. Fixed in commit `fb1aeab92`; the regression
+test pins both sides of the MOVEQ-range boundary (literal 63 vs 64)
+plus `<`, `>`, `==`, `!=`, `+`, `-`, `*`, branch-on-literal,
+while-loop with literal-bounded condition, and a viper compare for
+completeness. Bug had been present since the original 68k native
+emitter commit (`42beaaeca`, Phase 12).
+
+**One Amiga-specific surface remains without a targeted smoke
+test:** Ctrl+C interrupt polling (`amiga_check_ctrl_c` invoked by
+the VM hook every 1024 bytecodes). vamos's `exec.library`
+`Signal` / `Wait` emulation doesn't deliver signals to the same
+task, so the round trip can only be verified on Amiberry / real
+hardware. The hook itself is exercised implicitly by every test
+that loops more than 1024 bytecodes without crashing.
+
 ### Catalog lookup (Phase 36)
 
 `tests/ports/amiga/test_catalog_smoke.py` covers the `_catalog`
