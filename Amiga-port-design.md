@@ -1962,7 +1962,7 @@ upstream PR moment):
 
 ---
 
-## Phase 39 — Additional extmod feature opt-ins (planned)
+## Phase 39 — Additional extmod feature opt-ins (in progress)
 
 Audit of `extmod/` against the current Amiga port config turned up a
 handful of cross-port modules and feature flags that aren't currently
@@ -2077,6 +2077,61 @@ docs/phase39-extmod-opt-ins-plan.md  — step plan (TBD)
 Variants: all three. Cumulative size impact depends on which items
 land — rough upper bound if everything except `webrepl` is taken is
 ~40 KB text (`btree` dominates).
+
+### Step 1 — Wall-clock `time` surface ✅
+
+Shipped:
+
+- `time.time()` and `time.time_ns()`, backed by `timer.device`
+  `GetSysTime()` (already opened at startup by `amiga_timer.c` for
+  ticks_*/delay_*; no additional resource open).
+- `time.gmtime()` / `time.localtime()` / `time.mktime()` via
+  `extmod/modtime.c`'s timeutils path (`MICROPY_EPOCH_IS_1970`
+  selected to match CPython; the 1978-1970 offset of `2922 * 86400`
+  = 252,460,800 seconds is applied in `ports/amiga/modtime.c`).
+
+`battclock.resource` was considered and rejected: the AmigaOS
+system clock is synchronised from battclock at boot and tracks any
+user `Date` edits thereafter, so `GetSysTime()` is the authoritative
+runtime source. Reading battclock directly during runtime would
+race the boot synchronisation and skip the user's edits.
+
+There is no timezone database on AmigaOS, so `time.gmtime(t)` and
+`time.localtime(t)` return the same broken-down tuple for the same
+`t`. Whatever the user has set their AmigaDOS clock to (local time
+or UTC) is reflected directly; the port doesn't try to add a
+timezone-offset layer.
+
+vamos doesn't emulate `GetSysTime` (the call returns `d0=0` with
+the destination buffer untouched), so the smoke test
+`test_time_wallclock_smoke.py` gates the "is this a real recent
+wall-clock?" assertions behind a runtime detection and only
+verifies static surface coverage (`gmtime(0)`, `gmtime(amiga_epoch)`,
+`mktime` round-trip, `time.time()` / `time_ns()` return-type) on
+that host. Full wall-clock validation lands on Amiberry / real
+hardware.
+
+Variants: all three (no FPU sensitivity). Build sizes:
+
+| Variant      | text  |
+|--------------|-------|
+| `standard`   | 586,660 bytes |
+| `68020fpu`   | 557,244 bytes |
+| `68040`      | 567,828 bytes |
+
+(Size delta from Phase 38: ~6-8 KB across variants, dominated by
+`shared/timeutils/timeutils.c` which now compiles into the port for
+the first time, plus the conditional gmtime/mktime/time/time_ns
+helpers in extmod's `modtime.c`.)
+
+### Steps remaining
+
+- Step 2: `hashlib.md5` + `hashlib.sha1` opt-in.
+- Step 3: `MICROPY_PY_DEFLATE_COMPRESS` opt-in.
+- Step 4: `btree` (Berkeley DB persistent K/V).
+- Step 5: `marshal` (optional).
+- Step 6: `websocket` + `webrepl` (defer until scheduler-lite story
+  resolved — likely promoted to its own phase).
 
 ---
 
