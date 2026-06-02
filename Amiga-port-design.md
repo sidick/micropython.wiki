@@ -2236,9 +2236,79 @@ Variants: all three. Build sizes:
 (Δ is the incremental cost of `lz77.c` + `defl_static.c` once they
 compile into `moddeflate.o`.)
 
+### Step 4 — `btree` (Berkeley DB persistent K/V) ✅
+
+Shipped:
+
+- `import btree` opens a B-tree-on-stream key/value store via
+  `btree.open(stream, ...)`. Keys and values are arbitrary bytes
+  (anything implementing the buffer protocol works for both); the
+  store layers on top of whatever stream the caller provides, so
+  it works equally well against an `io.BytesIO`, a `VfsAmiga` file
+  handle (`open(path, "w+b")`), or any other MicroPython stream.
+- Supports the standard dict-ish surface: `db[key]` /
+  `db[key] = val` / `del db[key]` / `key in db`, `db.get(k[,
+  default])`, `db.put(k, v)`, plus `db.keys()` / `db.values()` /
+  `db.items()` (with `start`, `end`, and `btree.INCL` / `btree.DESC`
+  flags), and `db.flush()` / `db.close()`.
+
+Wiring in this port:
+
+- `ports/amiga/Makefile` sets `MICROPY_PY_BTREE = 1` *as a make
+  variable* before including `extmod.mk`. That make-side flag is
+  what triggers `extmod.mk` to pull in
+  `lib/berkeley-db-1.xx/btree/*.c` + `mpool/mpool.c` and add the
+  matching `-I` path. The corresponding C macro is set
+  automatically by `extmod.mk` via `CFLAGS_EXTMOD +=
+  -DMICROPY_PY_BTREE=1`.
+- `ports/amiga/mpconfigport.h` flips
+  `MICROPY_STREAMS_POSIX_API = 1` so the
+  `mp_stream_posix_{read,write,lseek,fsync}` shims (declared in
+  `py/stream.h`, defined in `py/stream.c`) are visible to
+  `extmod/modbtree.c`. Those shims bridge berkeley-db's
+  `read(fd, buf, n)` / `write(fd, buf, n)` / `lseek(fd, ...)` calls
+  onto a Python stream object's `MP_STREAM_OP_*` methods.
+- No port-local Berkeley DB config file is needed -- the upstream
+  `extmod/berkeley-db/berkeley_db_config_port.h` builds cleanly
+  against AmigaOS clib2, which provides `sys/file.h`,
+  `sys/param.h`, `sys/stat.h`, `fcntl.h`, etc. with the expected
+  signatures.
+
+(Going through the stream protocol rather than direct file I/O is
+also what lets the test exercise the whole module against an
+in-memory `io.BytesIO` without touching the filesystem.)
+
+Test coverage in `tests/ports/amiga/test_btree_smoke.py`:
+
+- `open()` / `put` / `__getitem__` / `__contains__` / `__delitem__`,
+  including the `KeyError` paths for missing keys.
+- Buffer-protocol arguments (memoryview slices used for both key
+  and value).
+- `keys()`, `items()`, `items(start, end)`, `items(None, None,
+  btree.DESC)`, plain `for k in db` -- all asserted against the
+  sorted key list. (Note: btree shares a single iteration cursor
+  across all calls on the same DB object, so you can't run
+  `keys()` and `values()` concurrently via `zip()`. The test
+  cross-checks values via `db[k]` lookup instead.)
+- `flush()` + `close()`, plus the "use after close" guard which
+  raises either `OSError` or `ValueError("database closed")`
+  depending on the call site (currently `ValueError`, but
+  the test accepts both for forward compatibility).
+
+Variants: all three. Build sizes:
+
+| Variant      | text          | Δ vs Step 3 |
+|--------------|---------------|-------------|
+| `standard`   | 535,292 bytes | +19,316 B   |
+| `68020fpu`   | 509,192 bytes | +19,316 B   |
+| `68040`      | 519,152 bytes | +19,504 B   |
+
+(Δ is dominated by the 13 berkeley-db source files
+[`bt_*.c` + `mpool.c`] plus modbtree.c itself, against
+the `MICROPY_STREAMS_POSIX_API` shim weight.)
+
 ### Steps remaining
 
-- Step 4: `btree` (Berkeley DB persistent K/V).
 - Step 5: `marshal` (optional).
 - Step 6: `websocket` + `webrepl` (defer until scheduler-lite story
   resolved — likely promoted to its own phase).
