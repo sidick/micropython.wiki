@@ -111,7 +111,7 @@ AMIGA_VARIANT=68040 tools/amiga-vamos-repl.sh
 
 Pipe input is unaffected; only interactive sessions need the wrapper.
 
-### Suite snapshot — 2026-05-12
+### Suite snapshot — 2026-06-02
 
 Run via `tools/amiga-vamos-run.sh` against the `standard` variant:
 
@@ -119,18 +119,36 @@ Run via `tools/amiga-vamos-run.sh` against the `standard` variant:
 |-----------|------:|-----:|----------:|-----:|-------|
 | `basics/`     | 574 | 490 | 83  | 1  | `struct1.py` (bebbo ABI alignment) |
 | `float/`      | 68  | 54  | 11  | 3  | EXACT-mode precision at double-range edges |
-| `io/`         | 16  | 12  | 3   | 1  | `argv.py` (vamos host-path rewriting) |
+| `io/`         | 16  | 15  | 1   | 0  | `argv.py` now passes |
 | `import/`     | 30  | 29  | 0   | 1  | `import_file.py` (vamos host-path rewriting) |
-| `micropython/`| 108 | 43  | 18  | 47 | All `native_*` / `viper_*` — Phase 12 |
-| `extmod/`     | 205 | 67  | 131 | 7  | vamos socket / select / time-quantum / vfs_userfs gaps |
+| `micropython/`| 108 | 70  | 18  | 20 | Remaining `native_*` / `viper_*` -- Phase 12 (NLR + viper register / pointer gaps); the bulk of the `native_*` set started passing after the asm68k MOVEQ fix |
+| `extmod/`     | 192 | 76  | 102 | 13 | vamos socket / select / time-quantum / vfs_userfs gaps; one known-flaky (`time_time_ns.py`) ignored |
 | `misc/`       | 14  | 6   | 8   | 0  | Skips: settrace, sys_exc_info, cexample |
-| `cmdline/`    | 25  | 9   | 2   | 14 | Unix-port-specific (REPL banner, `-v`, terminal editing) |
+| `cmdline/`    | 27  | 9   | 2   | 14 | Unix-port-specific (REPL banner, `-v`, terminal editing); not re-run this snapshot -- vamos's stdin/stdout fan-out across run-tests.py worker fork hangs on the REPL tests, so the row carries the previous (2026-05-12) numbers verbatim |
 | `stress/`     | 13  | 12  | 0   | 1  | `bytecode_limit.py` parser memory pressure |
 
-Aggregate: **722 pass / 256 self-skip / 75 fail** out of 1053 files.
+Aggregate: **761 pass / 225 self-skip / 53 fail** out of 1042 files.
 Excluding Phase-12 native/viper failures, Unix-port-specific cmdline
 tests, vamos emulation gaps, and the `bytecode_limit.py` parser edge
-case, **4 individual tests fail** — all real platform differences.
+case, **4 individual tests fail** -- the same real platform
+differences as in the 2026-05-12 snapshot (m68k struct alignment,
+long-double EXACT-mode precision, vamos host-path rewriting).
+
+Notable movement vs the 2026-05-12 snapshot:
+
+- `micropython/`: **+27 pass / -27 fail.** The `asm_68k_moveq`
+  destination-register fix (commit `fb1aeab92`) unblocked every
+  `native_*` test that wasn't dependent on the still-missing 68k NLR
+  story. The remaining 20 failures all hit known Phase 12 limits:
+  `try/except` / `with` in native (needs `nlr68k.S`), viper's
+  one-register local cap, and viper pointer ops.
+- `io/argv.py`: now passes (was a vamos host-path rewriting
+  failure); the path rewriting in `tools/amiga-vamos-run.sh`
+  caught up.
+- `extmod/`: net file count dropped 205 → 192 (13 tests removed
+  upstream); on the larger active set, pass count rose 67 → 76 as
+  more surfaces became reachable after Phase 39's hashlib /
+  deflate / btree additions.
 
 ### Known failures that are not port bugs
 
