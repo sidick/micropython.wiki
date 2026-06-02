@@ -1895,6 +1895,71 @@ docs/phase38-readme-plan.md             — step plan (TBD)
 
 No variant-size impact (documentation only).
 
+### Status — done
+
+Shipped `ports/amiga/README.md` (233 lines, within the 150-200
+target ±15% once tables and the icon / tooltype reference grew).
+Sections, in order:
+
+1. Heading + intro paragraph (AmigaOS 3.x / V37+, 68020+, bebbo
+   gcc, produces a regular AmigaDOS executable).
+2. **Supported features** — bullet list grouped by area (REPL,
+   native emitter, frozen modules, dynamic heap, VFS file I/O
+   with the standard `os` surface, `os.path`, `amiga.*` API
+   wrappers — library proxy, intuition, asl, icon, catalog —
+   ARexx in/out, volume/assign/match, env-vars, `timer.device`
+   `time`, `socket`, AmiSSL, `urequests`, `platform`).
+3. **Build variants** — table covering `standard`, `68020fpu`,
+   `68040`, all three TLS-enabled.
+4. **Building** — `make -C mpy-cross` prereq, bebbo install
+   pointer, `make`, `VARIANT=` selection, `tools/amiga-build.sh`
+   Docker mirror, AmiSSL SDK note.
+5. **Deploying** — `C:` install, `protect rwed`, Workbench icons
+   (`micropython.info`, `python_script.info`), tooltype reference
+   (`SCRIPT=` / `HEAP=` / `MAXHEAP=` / `CON=`), emulation note.
+6. **Running** — Shell invocation, script-as-arg, `PROGDIR:` on
+   `sys.path`, Workbench `SCRIPT=` tooltype.
+7. **Testing** — vamos + Amiberry one-paragraph each, pointer to
+   the testing wiki page for the full runbook.
+8. **Limitations** — 68k NLR (`try/except` in `@micropython.native`),
+   viper single-register-local cap, AmiSSL runtime requirement,
+   68000 not supported.
+9. **Further reading** — links to the design and testing wiki pages.
+
+Verified against the live phase status table: no planned-phase
+features leaked into the "Supported features" list. Phase 12
+(68k NLR rework), Phase 37 (`amiga.datatypes`), and Phase 39
+(`extmod` opt-ins like `time.time()`, `hashlib.md5/sha1`, `btree`,
+`deflate` compress, `marshal`, `websocket`/`webrepl`) all stay
+off the README — listed under "Limitations" where relevant or
+simply absent.
+
+Verified against the upstream port-README shape: each port has
+its own section layout reflecting its platform (`unix` is
+shortest at "Building" only; `esp32` longest with hardware-setup
+sections). The Amiga port's `Building / Deploying / Running /
+Testing / Limitations / Further reading` shape stays in keeping
+with the convention; "Deploying" carries the Amiga-specific
+icon / tooltype / emulation content that doesn't fit elsewhere.
+
+Verified link resolution: all wiki page links and the bebbo gcc
+external link return HTTP 200.
+
+Deviations from the original step plan (call-outs for the
+upstream PR moment):
+
+- The original plan instructed "no `sidick/micropython` references"
+  in the README. As of the docs migration (the design log and
+  testing runbook moved off-tree to the fork wiki), the "Testing"
+  and "Further reading" sections carry fork-specific URLs
+  (`github.com/sidick/micropython/wiki/...`). These will need
+  rewriting at the upstream PR moment to whatever the upstream
+  wiki location becomes (or to a generic "the project wiki"
+  reference if a permanent home isn't established).
+- The original plan listed `docs/amiga.md` and `docs/amiga-testing.md`
+  as the "Further reading" targets. Those files no longer exist
+  in-tree; the wiki pages are the canonical home now.
+
 ---
 
 ## Phase 39 — Additional extmod feature opt-ins (planned)

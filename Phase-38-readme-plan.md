@@ -139,3 +139,43 @@ minutes?"
 - Phase plan summaries — `docs/amiga.md` already does this.
 - Architectural deep-dives (trampoline ABI, FD parser, native
   emitter codegen) — too much for a README.
+
+---
+
+## Status — done
+
+Both steps shipped.
+
+**Step 1 — Draft.** `ports/amiga/README.md` landed with the
+sections in the order specified above. The original "cross-link
+from `docs/amiga.md`" deliverable was supplanted by the docs
+migration: the design log moved to the fork wiki, and the
+README's "Further reading" section now points at
+[Amiga port design](Amiga-port-design) and
+[Amiga port testing](Amiga-port-testing) on the wiki instead.
+
+**Step 2 — Polish + close.**
+
+- Supported-features list cross-checked against the live phase
+  status table: nothing from Phase 12 (68k NLR rework), Phase 37
+  (`amiga.datatypes`), or Phase 39 (`extmod` opt-ins) leaked in.
+- All links resolve (HTTP 200 against the wiki pages and the
+  bebbo gcc upstream).
+- Section headings align with the upstream-port convention —
+  `Building / Running / Testing / Limitations / Further reading`
+  with an Amiga-specific `Deploying` section between `Building`
+  and `Running` for the icon / tooltype / emulator-mount content
+  that doesn't fit elsewhere.
+- Phase 38 flipped to ✅ on
+  [Amiga port design](Amiga-port-design); a fuller status block
+  there records the final README sections and the deviations
+  from the original plan.
+
+**Carried into the upstream PR moment:**
+
+- README's "Testing" and "Further reading" sections use
+  fork-specific wiki URLs (`github.com/sidick/micropython/wiki/...`).
+  These will need rewriting at the upstream PR moment.
+- The "Further reading" targets are wiki pages, not `docs/amiga*.md`
+  files as the original plan envisioned (those files no longer
+  exist in-tree — the wiki is the new home).
