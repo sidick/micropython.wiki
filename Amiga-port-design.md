@@ -2124,9 +2124,75 @@ Variants: all three (no FPU sensitivity). Build sizes:
 the first time, plus the conditional gmtime/mktime/time/time_ns
 helpers in extmod's `modtime.c`.)
 
+### Step 2 — `hashlib` MD5 + SHA-1 ✅
+
+Shipped:
+
+- `hashlib.md5` and `hashlib.sha1` are now in the module alongside
+  `hashlib.sha256`. All three follow the standard upstream API:
+  one-shot `hashlib.foo(b"...")`, streaming `update(...)` /
+  `digest()`, and a final `"hash is final"` `ValueError` after the
+  first `digest()`.
+
+The upstream `extmod/modhashlib.c` only implements MD5 / SHA-1 via
+`MICROPY_SSL_MBEDTLS` or `MICROPY_SSL_AXTLS`. We don't ship mbedtls
+and AmiSSL is an OpenSSL-shaped runtime library (wrong API for both
+backends), so the port routes through the axtls code path:
+
+- `mpconfigport.h` flips `MICROPY_SSL_AXTLS=1`,
+  `MICROPY_PY_HASHLIB_MD5=1`, `MICROPY_PY_HASHLIB_SHA1=1`.
+- `MICROPY_PY_SSL` stays `0`, which keeps `modtls_axtls.c` and
+  `modcryptolib.c` dormant — only the algorithm sources are linked,
+  not the rest of axTLS (no `tls1`, no `x509`, no `bigint`...).
+- `ports/amiga/Makefile` adds `lib/axtls/crypto/md5.c` and
+  `lib/axtls/crypto/sha1.c` directly to `SRC_C`, along with `-I`
+  flags for `lib/axtls/ssl`, `lib/axtls/crypto`, and
+  `extmod/axtls-include`. A per-file `CFLAGS` override silences
+  axtls's older `-Wall`-noisy style (mirrors `extmod.mk`'s rule).
+- A minimal `ports/amiga/axtls-include/axtls_os_port.h` shadows the
+  upstream shim. The upstream copy pulls `arpa/inet.h` (for tls1's
+  `SOCKET_READ` macro), which on AmigaOS drags in `exec/types.h` via
+  `netinet/in.h → sys/socket.h → devices/timer.h`. That collides
+  with `lib/crypto-algorithms/sha256.h`'s `BYTE` / `WORD` typedefs
+  (AmigaOS defines them as signed `int8_t` / `int16_t`; crypto-
+  algorithms defines them as `unsigned char` / `unsigned int`). The
+  port-local shim provides just `#include <stdint.h>` — enough for
+  md5.c / sha1.c, and they don't use any of the upstream shim's
+  socket / SHA-256-alias macros anyway.
+
+`tests/ports/amiga/test_hashlib_smoke.py` pins each algorithm
+against canonical vectors:
+
+- MD5: RFC 1321 (`""`, `"abc"`, `"message digest"`).
+- SHA-1: FIPS 180-1 (`""`, `"abc"`, the 56-byte
+  `"abcdbcdecdefdefg..."` vector).
+- SHA-256: FIPS 180-2 (`""`, `"abc"`).
+
+Also covers streaming (split `update(...)` chains must equal the
+one-shot digest) and the final-state contract (`update` / `digest`
+after `digest()` must raise `ValueError`).
+
+Side note from the test-vector verification: an early version of the
+test had a transcribed-wrong SHA-256(b"abc") expected value, which
+made the Amiga output look 4-bit-shifted vs the (typo'd) expected.
+SHA-256 was always producing the correct FIPS digest — confirmed by
+running the same input through host CPython. No SHA-256 bug exists.
+
+Variants: all three. Build sizes:
+
+| Variant      | text          | Δ vs Step 1 |
+|--------------|---------------|-------------|
+| `standard`   | 514,324 bytes | ~+3 KB      |
+| `68020fpu`   | 488,204 bytes | ~+3 KB      |
+| `68040`      | 497,952 bytes | +2,764 B    |
+
+(Δ is the cost of `md5.c` + `sha1.c` plus the additional dispatch
+in `modhashlib.c`. The 68040 baseline was re-measured against
+`HEAD~1` for the delta column; the other two are within a few
+hundred bytes of the same figure.)
+
 ### Steps remaining
 
-- Step 2: `hashlib.md5` + `hashlib.sha1` opt-in.
 - Step 3: `MICROPY_PY_DEFLATE_COMPRESS` opt-in.
 - Step 4: `btree` (Berkeley DB persistent K/V).
 - Step 5: `marshal` (optional).
