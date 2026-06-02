@@ -2191,9 +2191,53 @@ in `modhashlib.c`. The 68040 baseline was re-measured against
 `HEAD~1` for the delta column; the other two are within a few
 hundred bytes of the same figure.)
 
+### Step 3 — `deflate` compress (write) surface ✅
+
+Shipped:
+
+- `deflate.DeflateIO(stream, format)` now writes as well as reads
+  for all three formats (`deflate.RAW`, `deflate.ZLIB`,
+  `deflate.GZIP`), so scripts can both decompress *and* compress.
+- The decompress half has been on since the port joined
+  `EXTRA_FEATURES`; Step 3 just flips `MICROPY_PY_DEFLATE_COMPRESS`
+  to `1` in `mpconfigport.h`. Single-line change.
+
+No Makefile work was needed: `extmod/moddeflate.c` `#include`s
+`lib/uzlib/lz77.c` (which in turn `#include`s `defl_static.c`)
+under `#if MICROPY_PY_DEFLATE_COMPRESS`, so the compressor source
+is already pulled into the existing `moddeflate.o` translation
+unit.
+
+Test coverage in `tests/ports/amiga/test_deflate_compress_smoke.py`:
+
+- Compress→decompress round-trip for RAW, ZLIB, and GZIP against a
+  repetitive payload, asserting both bytes-out < bytes-in and exact
+  match after decode.
+- Streaming write split across multiple `write(...)` calls
+  (including a zero-length write) yields the same compressed bytes
+  as a single concatenated write.
+- `write(...)` on a closed `DeflateIO` raises `OSError`.
+- Documents the uzlib quirk that compressing an empty input
+  produces an empty byte stream rather than a header-only frame.
+  (CPython's `zlib` emits a 2-byte zlib header + 4-byte Adler32
+  trailer; uzlib only emits anything if data has actually been
+  written. The test pins the current behaviour rather than
+  treating it as a bug — anyone needing CPython-compatible
+  framing can prepend the header by hand.)
+
+Variants: all three. Build sizes:
+
+| Variant      | text          | Δ vs Step 2 |
+|--------------|---------------|-------------|
+| `standard`   | 515,976 bytes | +1,652 B    |
+| `68020fpu`   | 489,876 bytes | +1,672 B    |
+| `68040`      | 499,648 bytes | +1,696 B    |
+
+(Δ is the incremental cost of `lz77.c` + `defl_static.c` once they
+compile into `moddeflate.o`.)
+
 ### Steps remaining
 
-- Step 3: `MICROPY_PY_DEFLATE_COMPRESS` opt-in.
 - Step 4: `btree` (Berkeley DB persistent K/V).
 - Step 5: `marshal` (optional).
 - Step 6: `websocket` + `webrepl` (defer until scheduler-lite story
