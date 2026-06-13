@@ -152,11 +152,35 @@ Notable movement vs the 2026-05-12 snapshot:
 
 ### Known failures that are not port bugs
 
+Four genuine platform differences — present whether tested under vamos,
+Amiberry, or real hardware. Both sides are correct; the test's
+expectations match CPython on x86 rather than the AmigaOS m68k ABI:
+
 | Test | Cause |
 |------|-------|
 | `basics/struct1.py` | `struct.calcsize("97sI") == 102`, test expects 104. bebbo gcc on m68k uses 2-byte `int` alignment per the AmigaOS m68k ABI; CPython on x86 uses 4. Both platform-correct. |
 | `float/float_parse*.py` | Very long mantissa with very negative exponent; `1e+300` vs `9.999…e+299` differing by 2 ULP; `1e4294967301` not detected as overflow — 1–2 ULP off. Bebbo's 80-bit long-double soft-float loses just enough precision that EXACT-mode parsing can't always nail the closest double. |
 | `float/float_format_accuracy.py` | repr round-trip rate ~72 % vs ≥ 99.7 % expected. Same long-double precision tax. |
+
+### Known failures pending port work (TODO)
+
+Tests below fail on the current `amiga-port` head. None are regressions;
+each is a documented gap waiting on a specific piece of port work.
+Captured 2026-06-13 against commit `98a3a6e4c` (`standard` variant under
+vamos). Group counts: 6 native, 14 viper, 5 ssl, 3 socket, 1 select,
+3 time, 1 import, 1 vfs, 1 platform = 35 entries.
+
+| Test(s) | Cause | TODO |
+|---------|-------|------|
+| `micropython/native_closure.py`, `native_const.py`, `native_gen.py`, `native_try.py`, `native_try_deep.py`, `native_with.py` | Phase 12 native emitter gap: `@micropython.native` needs the 68k NLR for `try`/`except`/`with`/closure scope-chain unwind. | Land `ports/amiga/nlr68k.S` saving D2–D7/A2–A5 in `nlr_buf_t`; wire it through `MICROPY_NLR_*`. Tracked in the design log's "Other known limitations" table. |
+| `micropython/viper_binop_arith.py`, `viper_binop_bitwise_uint.py`, `viper_globals.py`, `viper_misc2.py`, `viper_ptr16_load.py`, `viper_ptr16_load_boundary.py`, `viper_ptr16_store_boundary.py`, `viper_ptr32_load.py`, `viper_ptr32_load_boundary.py`, `viper_ptr32_store.py`, `viper_ptr32_store_boundary.py`, `viper_subscr_multi.py`, `viper_try.py`, `viper_with.py` | Phase 12 viper limits: register allocator caps at 1 local (D7) — many tests need ≥2 simultaneously live locals — and 16/32-bit pointer load/store opcodes aren't emitted on m68k. | Two strands. (a) Extend `asm68k.h` / `emitnative.c` so viper can spill across D2–D7; (b) add `asm_68k_loadN` / `asm_68k_storeN` covering byte/word/long pointer ops. The try/with subset additionally needs the NLR above. |
+| `extmod/ssl_basic.py`, `ssl_ioctl.py`, `ssl_keycert.py`, `ssl_sslcontext.py`, `ssl_sslcontext_verify_mode.py` | AmiSSL ships a subset of the OpenSSL API surface. Specific gaps not yet enumerated per-test; expected suspects include sslcontext setter methods, certificate-format combinations, and ioctl flag mappings. | Triage each `.py.out` vs `.py.exp` in `tests/results/` to attribute the divergence to either a real AmiSSL API gap (file an issue upstream / wrap with stubs) or a port-side wrapper bug in `ports/amiga/modssl.c`. |
+| `extmod/socket_tcp_basic.py`, `socket_badconstructor.py`, `socket_fileno.py` | vamos's `bsdsocket.library` stub is incomplete: no real `fileno()` mapping, no TCP listener path, no `socket()` constructor argument validation. Under Amiberry against a real `bsdsocket.library` these likely pass. | Re-run this subset under Amiberry; any test still failing there is a real port issue. Otherwise document as vamos-only. |
+| `extmod/select_poll_basic.py` | vamos exposes no `select()` / `poll()` implementation. Same as the socket bucket — verify on Amiberry before treating as a port bug. | Same Amiberry verification step. |
+| `extmod/time_ms_us.py`, `time_res.py`, `time_time_ns.py` | vamos updates its emulated system clock at a ~10 ms quantum; sub-quantum measurements round to zero, and `time_time_ns.py` is already marked flaky in `run-tests.py`'s tolerance table. | Re-run under Amiberry; if still failing there, the port's `mp_hal_ticks_us` / `time_ns` resolution itself is the issue (currently sourced from `timer.device GetSysTime` via `amiga_timer.c`). |
+| `import/import_file.py` | vamos's host-path rewriter doesn't translate the test's `open(__file__)` path through the `mp:` mount, so the import target resolves to nothing inside the emulated CWD. | Extend `tools/amiga-vamos-run.sh` to rewrite `__file__`-shaped arguments, matching how `io/argv.py`'s rewriting was added. |
+| `extmod/vfs_userfs.py` | The test mounts a Python-defined VFS at `/`, which collides with the port's built-in `VfsAmiga` already mounted at `/` by `main.c`. | Either skip this test for the Amiga port, or rework `vfs_amiga.c` to permit a runtime unmount of the default root so userfs can take over. The first is the pragmatic answer. |
+| `extmod/platform_basic.py` | Port reports `sys.platform = "amiga"`; the test's expected-platforms list doesn't include it. | Decide whether to upstream "amiga" into `extmod/modplatform.c` (preferred), or carry a downstream `.py.exp` override (`tests/extmod/platform_basic.py.exp.amiga` or similar). |
 
 ### Bebbo soft-float library bugs
 
