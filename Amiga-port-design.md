@@ -2324,6 +2324,13 @@ the `MICROPY_STREAMS_POSIX_API` shim weight.)
 | `amiga.assigns()` resolved-target buffer is 256 bytes (`modamiga.c` line 265), tight for deeply-nested assigns on long-name filesystems | Surfaced during Phase 31 buffer audit | Bump to 1024 if a real-world case hits it; assign targets are usually short. |
 | REPL history file path is 256 bytes (`amiga_history.c` `AMIGA_HISTORY_PATH_MAX`), tight for unusual install locations | Surfaced during Phase 31 buffer audit | Bump to 1024; history file lives in `ENVARC:` by convention so unlikely to hit. |
 
+For the full enumerated list of currently-failing tests (35 entries
+grouped by cause — Phase-12 NLR/viper gaps, AmiSSL subset, vamos
+socket/select/clock gaps, port-config one-offs), see the
+[Amiga port testing](Amiga-port-testing#known-failures-pending-port-work-todo)
+wiki page's *Known failures pending port work* table. Captured
+2026-06-13 against commit `98a3a6e4c`.
+
 ### Fixed during the smoke test sweep
 
 - **`@micropython.native` binary ops with a small-int literal mostly
@@ -2339,6 +2346,54 @@ the `MICROPY_STREAMS_POSIX_API` shim weight.)
   bug had been present since the original 68k native emitter
   commit (`42beaaeca`, Phase 12). Regression test in
   `tests/ports/amiga/test_native_emitter_smoke.py`.
+
+### Tooling and upstream-conformance pass (2026-06-13)
+
+A non-feature housekeeping pass that brought the port's surface in
+line with the canonical project conventions in
+[`CODECONVENTIONS.md`](https://github.com/micropython/micropython/blob/master/CODECONVENTIONS.md).
+Nothing user-visible changed; the diff was structural / cosmetic.
+
+- **`tools/amiga-structgen.py`** (new). Completes the trio with
+  `amiga-fdgen.py` (parses `.fd` files into LVO + register tables)
+  and `amiga-taggen.py` (compiles tag macros to resolve their
+  `TAG_USER + N` IDs). The new tool emits `offsetof()` / `sizeof()`
+  expressions against an NDK-struct whitelist, compiles them with
+  the bebbo cross-gcc, and parses the resolved `.long` literals
+  back to produce `ports/amiga/modules/_amiga_structs.py`. For
+  inline fixed-byte strings (e.g. `fib_FileName[108]`) the array
+  size is harvested via `sizeof(((X*)0)->field)` and the emitted
+  type code is suffixed accordingly (`s108`), so the previously
+  hand-typed magic numbers are gone. The output exactly matches
+  the prior hand-curated table; the file is now mechanically tied
+  to whatever NDK the build is targeting.
+- **MIT license header retrofit.** Sister ports carry the standard
+  MicroPython `/* This file is part of the MicroPython project ... */`
+  block at the head of effectively every `.c` / `.h`; before this
+  pass, 18 of 19 `ports/amiga/*.c` plus 4 `.h` plus 3
+  `variants/*/mpconfigvariant.h` files lacked it. All 25 retrofitted
+  with `Copyright (c) 2026 Simon Dick`; `modjson.c` already carried
+  the upstream Damien P. George block (inherited from the
+  `extmod/modjson.c` it replaces) and was left alone.
+- **`mphalport.h` guard.** Switched from `#pragma once` to the
+  canonical `MICROPY_INCLUDED_AMIGA_MPHALPORT_H` form used by every
+  other port's `mphalport.h`.
+- **Uncrustify clean.** `main.c` had two `#if` / `#endif` lines
+  inside an `else if` chain that the formatter wanted indented one
+  level deeper; everything else round-trips clean against
+  `tools/uncrustify.cfg`.
+- **Commit policy realigned.** Going forward, port commits use
+  `git commit -s` (Signed-off-by, matching upstream's DCO
+  requirement). Earlier commits on this branch deliberately
+  don't carry a sign-off — the branch will be squashed before any
+  upstream merge attempt, so the historical lack of sign-off
+  doesn't matter.
+
+Verification: full `tests/ports/amiga/` smoke suite passes (28/28),
+and the upstream `basics` / `float` / `import` / `micropython` /
+`extmod` directories produce an identical failure set on the
+post-conformance HEAD as on its parent (`diff` of the two
+failure lists is empty).
 
 ---
 
