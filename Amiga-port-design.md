@@ -2315,6 +2315,259 @@ the `MICROPY_STREAMS_POSIX_API` shim weight.)
 
 ---
 
+## Investigation items
+
+Speculative work that isn't yet a phase. Each entry is a sized
+cost/benefit sketch so the call can be made later in context.
+
+### ClassAct / ReAction GUI binding
+
+ClassAct is the BOOPSI-based GUI toolkit that shipped on
+Aminet in the mid-90s and was later acquired and folded into
+the OS as **ReAction** (AmigaOS 3.5 / 3.9 / 4.x). Same class
+hierarchy, same tag-driven object model, just rebranded and
+bundled in `SYS:Classes/`. On a stock OS 3.5+ install — and on
+every modern AmigaOS 4.x and MorphOS system — it is the
+default toolkit for native windowed UIs (the post-OS-3.0
+counterpart to raw `intuition.library` gadget lists and the
+MUI alternative on systems without MUI installed).
+
+The port currently exposes only modal Intuition requesters
+(Phase 30) and the ASL file requester (Phase 31). A real
+windowed UI surface — list browsers, button panels, layout
+groups, draggable windows that survive a Workbench depth-arrange
+— would need either ClassAct/ReAction or MUI. ClassAct is the
+more attractive of the two for "ships with the OS" reasons.
+
+**What it would expose (sketch):**
+
+```python
+from amiga import reaction as ra  # or amiga.classact — same lib
+
+win = ra.Window(
+    title="Hello",
+    inner=ra.Layout(orientation="vertical", children=[
+        ra.Button(label="OK",  id=1),
+        ra.Button(label="Quit", id=2),
+    ]),
+)
+win.open()
+for msg in win.events():           # IDCMP pump
+    if msg.id == 2:
+        break
+win.close()
+```
+
+Underlying ABI: `NewObject(class, NULL, tag, value, ..., TAG_END)`
+returning a BOOPSI `Object *`, then `SetAttrs` / `GetAttr` /
+`DoMethod` against it. Window objects expose an IDCMP signal
+mask that integrates with the existing `Wait()` loop the REPL
+already uses for Ctrl+C and timer.device.
+
+**Cost estimate:**
+
+- ~30 BOOPSI classes worth wrapping for a useful subset
+  (`window.class`, `layout.gadget`, `button.gadget`,
+  `string.gadget`, `checkbox.gadget`, `chooser.gadget`,
+  `listbrowser.gadget`, `label.image`, `bitmap.image`,
+  `getfile.gadget` / `getfont.gadget` / `getscreenmode.gadget`,
+  plus a handful of menu / scroller / palette classes).
+- Each class is a `NewObject(class_lib->cl, ...)` open plus a
+  tag-table translator (Python kwargs → `struct TagItem[]`).
+  The Phase 17 `tag.py` infrastructure already does the
+  hard half of this — adding a class is roughly "open the
+  library, add its tag IDs to the catalogue, write a thin
+  Python wrapper". Call it ~200 lines per class for a polished
+  surface, ~50 if we go barebones tag-passthrough.
+- Event loop: `DoMethod(win, WM_HANDLEINPUT, &result)` returns
+  a 32-bit code whose meaning is class-defined. Workable but
+  needs a Python-side dispatcher table.
+- Layout engine: `layout.gadget` does the sizing for us, so we
+  don't need to reimplement Intuition's brutal hand-positioning
+  story. Big win.
+- Binary cost: the classes themselves are external `.class` files
+  in `SYS:Classes/Gadgets/` etc., so the port-side binary is
+  just glue — probably 8–15 KB text for a useful subset.
+
+**Open questions:**
+
+1. **OS version floor.** ClassAct shipped standalone for OS 3.0+;
+   ReAction is OS 3.5+. The port currently targets V37 (OS 2.04)
+   as the floor for most features. A ClassAct binding would
+   either bump the floor for the GUI surface specifically (lazy
+   open, `OSError(MP_ENOSYS)` on older Kickstarts) or require
+   shipping the ClassAct `.class` files alongside the port.
+   The former is almost certainly the right call.
+2. **AmigaOS 4 / MorphOS divergence.** OS4 ships ReAction with
+   subtle tag-name differences from OS3 ClassAct
+   (`WINDOW_Position` vs `WA_Left` / `WA_Top` etc.). Need to
+   confirm tag IDs are identical or paper over per-OS via the
+   tag catalogue.
+3. **Event loop integration.** Right now the REPL's `Wait()`
+   loop only knows about the console signal mask, Ctrl+C, and
+   timer.device. A ClassAct window adds its own signal bit
+   (`win.sigmask`) and would benefit from being multiplexed into
+   the same `Wait()` so the REPL doesn't busy-poll. Plumbing this
+   cleanly is what the deferred scheduler-lite story is partly
+   about (see Phase 39 step 6 `webrepl`); the two share a need.
+4. **MUI overlap.** A subset of the Amiga community runs MUI as
+   their preferred toolkit, with ClassAct/ReAction as fallback.
+   If we ship a ClassAct binding, MUI users get a working GUI
+   surface either way (ClassAct/ReAction installs cleanly on
+   MUI systems). The reverse isn't true. So ClassAct first is
+   the right ordering even for MUI shops.
+5. **Required vs. headline classes.** A `Hello world` window
+   needs `window.class` + `layout.gadget` + `button.gadget` at
+   minimum; that's the "is this even tractable" milestone.
+   Everything else is incremental.
+
+**Verdict:** likely a high-value phase if a real caller shows
+up (Amiga-side tooling that wants a tidier UI than ASL +
+EasyRequest), but it's a multi-step effort — probably split as
+"Phase 4x — `amiga.reaction` BOOPSI plumbing + 3-class
+proof-of-life" then "Phase 4y — polished class coverage". Worth
+a follow-up investigation pass to confirm tag-ID parity between
+OS3 ClassAct and OS4 ReAction (item 2 above) before
+committing — that's the single biggest risk to the binding
+working unchanged across the supported OS range.
+
+### Third-party header → drop-in Python constants tool
+
+The port already mechanically harvests constants from the NDK
+for the built-in libraries via three host-side tools:
+`amiga-fdgen.py` (LVO + register tables from `.fd` files),
+`amiga-taggen.py` (resolves `TAG_USER + N` tag macros), and
+`amiga-structgen.py` (struct layouts via `sizeof()` /
+`offsetof()` against a whitelist). The output is baked into
+the frozen modules at build time — `_amiga_libs.py`,
+`_amiga_tags.py`, `_amiga_structs.py`.
+
+That covers NDK-shipped libraries (intuition, dos, asl, ...)
+but leaves a real gap: anyone calling a *third-party* library
+(`thirdparty.library`, MUI, AHI, `cybergraphics.library`,
+`identify.library`, the various Aminet `.library` releases,
+the user's own `.library`) has to either:
+
+1. Hand-translate the C header to Python literals — brittle,
+   error-prone, no machine-checkable link back to the source.
+2. Drop magic numbers inline in their script — the same problem
+   one fork further down.
+3. Ship a hand-written shim alongside the library — works, but
+   every distributor reinvents the wheel.
+
+**Proposed tool:** `amiga-headergen` (working title) — a
+host-side script that takes a path to a `SDK:Include/` (or
+equivalent) tree plus a list of `.h` files to ingest, and emits
+a single `.py` file the caller drops into `PROGDIR:` (or
+anywhere on `sys.path`). The emitted module exposes:
+
+```python
+# AmiSSL example — pretend this isn't already wired into the port.
+from openssl_consts import (
+    SSL_VERIFY_PEER,
+    SSL_OP_NO_SSLv3,
+    OpenSSLBase_LVO_SSL_new,    # LVO offset, ready for amiga.lib_call
+    SSL_CTX_struct,             # offsetof / sizeof dict, structgen shape
+    OPENSSL_TAG_BASE,           # tag-base value if the library uses TAG_USER+N
+)
+```
+
+**How the tool would work:**
+
+- Run the bebbo cross-`cpp` over a generated probe `.c` to
+  resolve `#define` chains to literal values, the same trick
+  `amiga-taggen.py` already uses for `TAG_USER + N`.
+- For `#define FOO 0x1234` constants: emit `FOO = 0x1234`
+  directly. Skip `#define` macros with arguments (those are
+  function-shaped and not portable to Python without a wrapper
+  — surface them as `# FOO: function-like macro, skipped` so
+  the user knows).
+- For `struct` definitions found in the header: reuse the
+  `amiga-structgen.py` `offsetof()` / `sizeof()` probe to
+  produce `(name, type_code, offset)` tuples consumable by
+  `amiga.uctypes_lite` / Phase 17 struct-ctypes. Inline
+  fixed-byte char arrays harvest their length via
+  `sizeof(((X*)0)->field)` just like structgen does today.
+- For `.fd` files paired with the header: pull LVO + register
+  table via the same engine as `amiga-fdgen.py` and emit
+  `LIBNAME_LVO_Func` plus a `(reg_map, signature)` tuple per
+  function. Caller passes those straight to `amiga.lib_call`.
+- For tag bases (`#define LIB_TagBase  (TAG_USER + 0x80000)`),
+  resolve and emit as plain ints.
+- Emit a header block at the top of the `.py` listing the
+  source headers, their last-modified mtimes, and the tool
+  version — so a stale generated file is detectable at a glance.
+- Optional `--manifest` mode that writes a frozen-module
+  manifest entry instead of a `PROGDIR:` drop-in, for users
+  baking the constants into a custom MicroPython build.
+
+**Why this is tractable:**
+
+- All three engines already exist (`-fdgen`, `-taggen`,
+  `-structgen`) and use the same bebbo-cross-gcc plumbing.
+  The new tool is a thin orchestrator that picks which
+  engine(s) to apply per input header and emits a single
+  combined `.py`.
+- The trickiest bit — turning C preprocessor output into
+  Python literals — is already solved by `amiga-taggen.py`.
+- Output is a plain Python file; no MicroPython-specific
+  runtime support needed. It "just works" with the existing
+  `amiga.library` / `amiga.lib_call` surface.
+
+**Open questions:**
+
+1. **Anonymous unions / bitfields.** C structs with anonymous
+   unions or bitfields can't be cleanly represented as
+   `(name, offset)` tuples. Need a strategy: drop them with a
+   comment, or invent a Python-side BIT_FIELD marker. The NDK
+   structgen whitelist sidesteps this by hand-picking safe
+   structs; a third-party tool can't.
+2. **`#include` resolution.** Real-world headers `#include`
+   each other across SDK subdirs. The tool needs an
+   `-I sdk/Include/` flag and a way to *not* drag the whole
+   transitive include set into the output — otherwise a
+   `mylib.h` that includes `<exec/types.h>` ends up emitting
+   the entire NDK as constants. Probably "only emit `#define`s
+   from headers explicitly listed on the command line, but
+   resolve their values using everything reachable via `-I`".
+3. **Naming collisions across libraries.** If a user generates
+   modules for two libraries that both define `FOO`, the
+   second wins. Tool should warn loudly. Optional
+   `--namespace mylib` flag wraps everything in a class /
+   dict so collisions are scoped.
+4. **Distribution shape.** Should the tool ship in `tools/`
+   alongside the existing trio, in a separate `tools/contrib/`
+   directory, or as a standalone Python package the user
+   `pip install`s? Probably `tools/` for parity with the
+   existing tools — they all assume the bebbo cross-gcc is
+   on `PATH` anyway, so the docker wrapper
+   (`tools/amiga-build.sh`) gives a clean way to run it.
+5. **Cross-host portability.** Does the tool need to work on
+   AmigaOS itself (so a user with sas/c or vbcc on-box can
+   regenerate their own module from a stock C header), or is
+   "run on Linux/macOS via the Docker wrapper" sufficient?
+   Almost certainly the latter for v1 — the on-Amiga story
+   would mean compiling the probe `.c` with sas/c or vbcc,
+   which is a much bigger compatibility ask.
+
+**Cost estimate:** ~300 lines of Python on top of the existing
+three engines, plus a docs page and a couple of worked
+examples (`identify.library`, `cybergraphics.library`).
+Probably 2–3 days of focused work plus a follow-up week of
+shaking out real third-party headers.
+
+**Verdict:** medium-effort, high-leverage. The existing trio
+already proved the engine works; this is a packaging /
+ergonomics pass that converts "you can call any Amiga library
+from MicroPython if you're willing to hand-roll the constants"
+into "you can call any Amiga library from MicroPython, full
+stop". Pairs naturally with the [[ClassAct binding]] above —
+if and when ClassAct lands, the same tool would let users
+generate constants for whatever third-party BOOPSI classes
+they want to use alongside the bundled ones.
+
+---
+
 ## Other known limitations
 
 | Issue | Status | Fix |
