@@ -450,7 +450,42 @@ on-device runner (below) for authoritative `basics/` coverage, and reserve
 the serial `-t` path for the handful of tests that genuinely need real
 Kickstart. (When chasing a serial failure, also `git status tests/basics`
 first — an untracked `.py.exp` means you're diffing against a stale capture,
-not CPython.)
+not CPython.) *Those stray `.py.exp` files were since removed (797 of them
+across `tests/`); only the shipped, git-tracked ones remain, so a serial run
+now diffs against CPython again. They will regenerate if you re-run the
+on-device runner below.*
+
+#### extmod suite over serial (2026-06-20)
+
+The full `extmod/` suite (206 tests) ran over serial in **one clean session
+— no cascade** (nothing in `extmod/` exhausts the heap the way
+`basics/memoryerror.py` does). Raw summary: **91 performed, 74 passed, 115
+skipped, 17 failed.** The 115 skips are absent subsystems (asyncio,
+`machine_*`, `vfs_fat`/`vfs_lfs`, `tls_*`, `cryptolib_*`, little-endian
+`uctypes_*`, websocket) — expected for this port.
+
+But the serial flakiness is just as real here as for `basics/`: verifying
+the 17 failures (the surprising ones re-run under vamos, the rest already
+triaged on Amiberry) splits them three ways —
+
+- **9 were transport artifacts — they pass under vamos:** `deflate_compress`,
+  `deflate_compress_memory_error`, `framebuf_ellipse`, `framebuf_polygon`,
+  `framebuf8`, `random_extra`, `random_extra_float`, `time_mktime`,
+  `vfs_basic`. (`deflate_compress` even desynced the serial shell when re-run
+  directly, yet passes cleanly under vamos — pure serial fragility.)
+- **1 is environmental, not a port bug:** `socket_tcp_basic` needs a routable
+  TCP path from the Amiga to the host test server, which neither the serial
+  bridge nor vamos provides.
+- **7 are genuine, already-documented gaps:** `select_poll_basic` &
+  `select_ipoll` (no `select()`/`poll()`), `ssl_basic` / `ssl_ioctl` /
+  `ssl_keycert` (AmiSSL API gaps), `vfs_userfs`, and `platform_basic`
+  (platform-identity diff).
+
+**So over half the reported serial failures (9 of 17) were noise.** The real
+`extmod/` picture is ~83 effective passes with only the seven known gaps
+(plus the environmental socket test) — unchanged from the documented
+baseline. As with `basics/`: treat a serial bulk summary as a list of
+*suspects*, not failures, and confirm each under vamos or directly.
 
 ### On-device test runner: `tools/amiga-runtests.py`
 
