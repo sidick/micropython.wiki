@@ -647,6 +647,10 @@ they failed. Extended `modssl.c` to make all three pass unmodified:
   `SSL_CTX_use_PrivateKey_ASN1` / `SSL_CTX_use_certificate_ASN1`, with
   the upstream error contract (bad key → `ValueError('invalid key')`,
   cert `None` → `TypeError`, bad cert → `ValueError('invalid cert')`).
+- **In-memory `cadata`** — `load_verify_locations` now also takes a
+  `cadata` blob (DER cert or PEM), parsed via `BIO_new_mem_buf` +
+  `d2i_X509_bio`/`PEM_read_bio_X509` into the context trust store; bad
+  data → `ValueError('invalid cert')`. This was deferred at Step 3.
 - **Stream-BIO transport** — the fd path (and so urequests' HTTPS
   client) is left byte-for-byte unchanged; fileno-less stream objects
   and `server_side` sockets instead drive AmiSSL through a memory BIO
@@ -658,5 +662,7 @@ they failed. Extended `modssl.c` to make all three pass unmodified:
 - **`setblocking` propagation, `ioctl` exposure, mbedtls-style
   POLL→`NVAL` / CLOSE pass-down** — to match `ssl_basic` / `ssl_ioctl`.
 
-Verified under Amiberry (python.uae, real AmiSSL v5) on 2026-06-20: all
-three tests match their shipped `.exp` byte-for-byte.
+Verified under Amiberry (python.uae, real AmiSSL v5) on 2026-06-20:
+`ssl_basic`, `ssl_ioctl`, `ssl_keycert`, and `ssl_cadata` match their
+shipped `.exp` byte-for-byte; `ssl_keycert_pkcs8` skips (it is gated on
+`hasattr(ssl, "MBEDTLS_VERSION")`, an mbedTLS-only attribute).
