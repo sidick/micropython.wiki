@@ -283,10 +283,14 @@ Calling convention: AmigaOS/cdecl, args pushed right-to-left.
 
 - `try/except`/`with` in native mode — **fixed** in Phase 12a via the
   register-based NLR (`ports/amiga/nlr68k.S`).
-- Viper integer arithmetic on address registers is prevented by
-  `MAX_REGS_FOR_LOCAL_VARS = 1`.
 - Nested functions / closures / generators inside `@micropython.native` —
   **fixed** in Phase 12b (big-endian prelude-index byte order).
+- Viper shifts past bit 15 — **fixed** in Phase 12c (long-size shift
+  opcodes).
+- `MAX_REGS_FOR_LOCAL_VARS = 1` caps viper at one register-held local
+  (the rest spill to the stack). This is a performance limit only —
+  results are correct — and is partly intrinsic to the 68k register
+  layout (only D7 is a data register free for cached locals).
 
 ## Phase 6 — Package imports ✅
 
@@ -388,12 +392,28 @@ Possible follow-ups (deferred):
 
 ## Phase 12 — 68k native emitter rework (done)
 
-Two distinct gaps were tracked here. Both are now **fixed**: 12a (the
-register NLR for `try`/`except`/`with`) and 12b (the big-endian
-prelude-index byte order behind the nested-function / closure /
-generator crashes). The remaining `@micropython.native` failures are all
-viper register/pointer-opcode gaps (tracked separately), not native
-emitter bugs.
+Three gaps were fixed here, after which the native **and** viper emitter
+is functionally complete:
+
+- **12a** — register NLR for `try`/`except`/`with` (`ports/amiga/nlr68k.S`).
+- **12b** — big-endian prelude-index byte order behind the
+  nested-function / closure / generator crashes (`py/emitnative.c`).
+- **12c** — viper long-shift opcodes (`py/asm68k.h`): the shift
+  register-register encoders emitted word-size (`LSL.W`/`LSR.W`, and `ASR`
+  was even encoded as `ASL`) instead of long. Any viper shift past bit 15
+  was wrong.
+
+The two strands the old notes predicted for viper — a register allocator
+that spills across D2–D7, and "missing 16/32-bit pointer opcodes" — turned
+out **not** to be the problem. The pointer opcodes exist and work; the
+1-register-local cap (`MAX_REGS_FOR_LOCAL_VARS = 1`) is a performance
+limit, not a correctness one (stack-based locals are correct). The single
+shift-size bug was the actual cause of all the genuine viper failures.
+
+The only `micropython/` tests still failing are the viper `ptr16`/`ptr32`
+*boundary* tests, which read/write multi-byte values in the machine's
+native byte order — big-endian on m68k vs the little-endian `.exp`. Those
+are platform differences (like `struct1.py`), not bugs.
 
 ### 12a — `try`/`except`/`with` in native mode ✅
 
@@ -466,12 +486,34 @@ cross-compile (host little-endian, target big-endian) because it always
 produces big-endian bytes for the big-endian reader.
 
 `native_const`, `native_closure`, `native_gen` now pass under vamos and on
-Amiberry (`standard`). Full `micropython/` suite: 79 pass / 18 skip / 11
-fail, with **zero native failures** — all 11 remaining are viper
-register/pointer-opcode gaps. Regression test:
+Amiberry (`standard`), with **zero native failures**. Regression test:
 `tests/ports/amiga/test_native_nested_smoke.py` (nested native def,
 plain nested def, closure with `nonlocal`, generator, generator `send`,
 nested def in a loop).
+
+### 12c — viper long shifts ✅
+
+`asm_68k_lsl_dreg_dreg` / `asm_68k_lsr_dreg_dreg` / `asm_68k_asr_dreg_dreg`
+in `py/asm68k.h` emitted the **word-size** register-shift opcodes
+(`LSL.W` = `0xE168`, `LSR.W` = `0xE068`); `asr` was worse — `0xE160`
+decodes to `ASL.W`, the wrong *direction* as well as size. So any viper
+shift whose result depended on bits above 15 was wrong: `1 << 30` → 0,
+signed `>>` shifted the wrong way, and byte-assembly
+`(a<<24)|(b<<16)|(c<<8)|d` lost its high bytes (the `viper_subscr_multi`
+failure). Some tests that *looked* like pointer/register bugs were really
+this — `viper_ptr32_store`/`viper_ptr32_load` use a `>>` in their
+length/index maths.
+
+**Fix.** Emit the long forms: `LSL.L` = `0xE1A8`, `LSR.L` = `0xE0A8`,
+`ASR.L` = `0xE0A0`. This flipped `viper_binop_arith`,
+`viper_binop_bitwise_uint`, `viper_misc2`, `viper_subscr_multi`,
+`viper_ptr32_store`, `viper_ptr32_load`. Regression test:
+`tests/ports/amiga/test_viper_shift_smoke.py`.
+
+After 12a–12c the full `micropython/` suite is **85 pass / 18 skip / 5
+fail**; the 5 remaining are the viper `ptr16`/`ptr32` boundary byte-order
+platform differences described above. The native + viper emitter is
+functionally complete.
 
 ---
 
@@ -1974,9 +2016,10 @@ Sections, in order:
    `sys.path`, Workbench `SCRIPT=` tooltype.
 7. **Testing** — vamos + Amiberry one-paragraph each, pointer to
    the testing wiki page for the full runbook.
-8. **Limitations** — `@micropython.viper` register/pointer-opcode gaps
-   (the `@micropython.native` emitter is now complete), AmiSSL runtime
-   requirement, 68000 not supported.
+8. **Limitations** — the native + viper emitter is complete; viper holds
+   only one local in a register (`MAX_REGS_FOR_LOCAL_VARS = 1`, a perf
+   limit) and `ptr16`/`ptr32` accesses are big-endian like the rest of the
+   machine; AmiSSL runtime requirement; 68000 not supported.
 9. **Further reading** — links to the design and testing wiki pages.
 
 Verified against the live phase status table: no planned-phase
@@ -2627,7 +2670,8 @@ they want to use alongside the bundled ones.
 |-------|--------|-----|
 | ~~`try/except` in `@micropython.native` crashes~~ | **Fixed** (Phase 12a) | Register-based NLR in `nlr68k.S` + `nlr68k_jump.c` saving D2–D7/A2–A6 in `nlr_buf_t` |
 | ~~Nested-function / closure / generator crashes in native~~ | **Fixed** (Phase 12b) | Big-endian byte order: byte-swap the `prelude_ptr_index` / generator `start_offset` words on `N_68K` in `py/emitnative.c` |
-| `@micropython.viper` limited to 1 register local (D7) | `MAX_REGS_FOR_LOCAL_VARS = 1` | 68k-specific viper register allocator, or accept stack-based locals |
+| `@micropython.viper` holds only 1 local in a register (D7) | `MAX_REGS_FOR_LOCAL_VARS = 1` | Performance only — results are correct (extra locals spill to the stack). Optional future work: spill across D2–D7. Partly intrinsic to the 68k register layout. |
+| `@micropython.viper` `ptr16`/`ptr32` accesses are big-endian | m68k is big-endian | Not a bug — native machine memory order. The little-endian upstream `.exp` files differ; see the testing wiki's platform-differences table. |
 | `amiga.assigns()` resolved-target buffer is 256 bytes (`modamiga.c` line 265), tight for deeply-nested assigns on long-name filesystems | Surfaced during Phase 31 buffer audit | Bump to 1024 if a real-world case hits it; assign targets are usually short. |
 | REPL history file path is 256 bytes (`amiga_history.c` `AMIGA_HISTORY_PATH_MAX`), tight for unusual install locations | Surfaced during Phase 31 buffer audit | Bump to 1024; history file lives in `ENVARC:` by convention so unlikely to hit. |
 

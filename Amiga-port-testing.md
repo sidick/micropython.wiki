@@ -121,16 +121,16 @@ Run via `tools/amiga-vamos-run.sh` against the `standard` variant:
 | `float/`      | 68  | 54  | 11  | 3  | EXACT-mode precision at double-range edges |
 | `io/`         | 16  | 15  | 1   | 0  | `argv.py` now passes |
 | `import/`     | 30  | 29  | 0   | 1  | `import_file.py` (vamos host-path rewriting) |
-| `micropython/`| 108 | 79  | 18  | 11 | Phase 12 complete: NLR (12a) + big-endian byte order (12b) flipped 9 tests; all 11 remaining failures are viper register/pointer-opcode gaps (zero native failures) |
+| `micropython/`| 108 | 85  | 18  | 5  | Emitter complete: NLR (12a) + big-endian byte order (12b) + viper long-shift fix flipped 15 tests; the 5 remaining failures are all big-endian/little-endian byte-order differences in the viper ptr16/ptr32 boundary tests (platform differences, not bugs) |
 | `extmod/`     | 192 | 76  | 102 | 13 | vamos socket / select / time-quantum / vfs_userfs gaps; one known-flaky (`time_time_ns.py`) ignored |
 | `misc/`       | 14  | 6   | 8   | 0  | Skips: settrace, sys_exc_info, cexample |
 | `cmdline/`    | 27  | 9   | 2   | 14 | Unix-port-specific (REPL banner, `-v`, terminal editing); not re-run this snapshot -- vamos's stdin/stdout fan-out across run-tests.py worker fork hangs on the REPL tests, so the row carries the previous (2026-05-12) numbers verbatim |
 | `stress/`     | 13  | 12  | 0   | 1  | `bytecode_limit.py` parser memory pressure |
 
-Aggregate: **770 pass / 225 self-skip / 44 fail** out of 1042 files
-(the `micropython/` +9/-9 below applied to the 2026-06-13 base of
+Aggregate: **776 pass / 225 self-skip / 38 fail** out of 1042 files
+(the `micropython/` +15/-15 below applied to the 2026-06-13 base of
 761/225/53; the full `micropython/` suite was re-run under vamos on
-2026-06-20). Excluding Phase-12 viper failures,
+2026-06-20). Excluding the viper ptr16/ptr32 byte-order differences,
 Unix-port-specific cmdline tests, vamos emulation gaps, and the
 `bytecode_limit.py` parser edge case, **4 individual tests fail** --
 the same real platform differences as in the 2026-05-12 snapshot
@@ -139,16 +139,21 @@ host-path rewriting).
 
 Notable movement vs the 2026-05-12 snapshot:
 
-- `micropython/` (Phase 12, 2026-06-20): **+9 pass / -9 fail** total,
-  measured by two full `micropython/` re-runs under vamos with zero
+- `micropython/` (Phase 12, 2026-06-20): **+15 pass / -15 fail** total,
+  measured by full `micropython/` re-runs under vamos with zero
   regressions. Phase 12a (register NLR, `ports/amiga/nlr68k.S` +
   `nlr68k_jump.c`) flipped `native_try`, `native_try_deep`, `native_with`,
   `viper_try`, `viper_with`, `viper_globals` (the viper try/with/globals
   cases needed only the NLR). Phase 12b (big-endian `prelude_ptr_index`
-  byte-order fix in `py/emitnative.c`) then flipped `native_const`,
-  `native_closure`, `native_gen`. All 11 remaining failures are viper
-  register/pointer-opcode gaps — zero native failures. `native_*`
-  confirmed on Amiberry.
+  byte-order fix in `py/emitnative.c`) flipped `native_const`,
+  `native_closure`, `native_gen`. The viper long-shift fix (`asm68k.h`
+  LSL/LSR/ASR emitted word-size, not long) then flipped `viper_binop_arith`,
+  `viper_binop_bitwise_uint`, `viper_misc2`, `viper_subscr_multi`,
+  `viper_ptr32_store`, `viper_ptr32_load` (all depended on a shift past
+  bit 15). The emitter is now functionally complete; the 5 remaining
+  failures are big-endian/little-endian byte-order differences in the
+  viper ptr16/ptr32 boundary tests (see the platform-differences table).
+  All fixes confirmed on Amiberry.
 - `micropython/` (2026-06-13): **+27 pass / -27 fail.** The
   `asm_68k_moveq` destination-register fix (commit `fb1aeab92`)
   unblocked every `native_*` test that wasn't dependent on the
@@ -190,10 +195,11 @@ gaps:
 
 So **7 of the 13** vamos failures are emulator artifacts, not port bugs;
 `import_file.py` and `time_res.py` were both then fixed outright (see
-below). The real-hardware failure set is now: 4 platform-diffs + 11
-viper (was 20 native/viper; Phase 12 fixed all 6 native tests plus
-`viper_try`/`viper_with`/`viper_globals`, leaving only the viper
-register/pointer-opcode gaps) + `select_poll_basic` + 3 AmiSSL
+below). The real-hardware failure set is now: 4 platform-diffs + 5 viper
+ptr16/ptr32 byte-order differences (was 20 native/viper; Phase 12 and the
+viper long-shift fix cleared the entire emitter, leaving only big-endian
+vs little-endian-`.exp` differences — themselves platform diffs) +
+`select_poll_basic` + 3 AmiSSL
 (`ssl_basic`/`ssl_ioctl`/`ssl_keycert`) + `vfs_userfs` + `platform_basic`
 + `stress/bytecode_limit`.
 
@@ -258,6 +264,7 @@ than the AmigaOS m68k ABI and bebbo's soft-float library:
 | `float/float_parse*.py` | Very long mantissa with very negative exponent; `1e+300` vs `9.999…e+299` differing by 2 ULP; `1e4294967301` not detected as overflow — 1–2 ULP off. Bebbo's 80-bit long-double soft-float loses just enough precision that EXACT-mode parsing can't always nail the closest double. |
 | `float/float_format_accuracy.py` | repr round-trip rate ~72 % vs ≥ 99.7 % expected. Same long-double precision tax. |
 | `float/inf_nan_arith.py` | `min`/`max` over mixed `nan`/`±inf` operands picks the wrong-signed `inf` in one row (`nan -inf -inf` vs expected `nan inf -inf`). bebbo soft-float comparison quirk when a `nan` is involved; the ordered arithmetic itself is correct. |
+| `micropython/viper_ptr16_load.py`, `viper_ptr16_load_boundary.py`, `viper_ptr16_store_boundary.py`, `viper_ptr32_load_boundary.py`, `viper_ptr32_store_boundary.py` | `@micropython.viper` `ptr16`/`ptr32` load/store are raw machine memory accesses, so a multi-byte value is read/written in the CPU's native byte order. The m68k is big-endian (`0x3231` for bytes `31 32`); the `.exp` files were generated on little-endian x86 (`0x3132`). Both are correct for their platform — the byte-uniform `viper_ptr*` tests (e.g. `viper_ptr32_store` storing `0x42424242`) pass. No fix possible without diverging from native pointer semantics. |
 
 ### Known failures pending port work (TODO)
 
@@ -266,22 +273,21 @@ each is a documented gap waiting on a specific piece of port work.
 Originally captured 2026-06-13 against commit `98a3a6e4c` (`standard`
 under vamos); **updated 2026-06-20 with real-Amiberry verification** of
 the socket / select / time / ssl bucket. After verification the genuine
-real-hardware gaps are: 11 viper, 3 ssl, 1 select, 1 vfs, 1 platform =
-**17 entries** (Phase 12 fixed all native failures — the 12a register
-NLR cleared `native_try`/`native_try_deep`/`native_with` plus
-`viper_try`/`viper_with`/`viper_globals`, and the 12b big-endian
-byte-order fix cleared `native_const`/`native_closure`/`native_gen`,
-leaving only the viper register/pointer gaps; the 3 socket tests and 2
-sslcontext tests turned out to be emulator artifacts that pass on a
-correctly-configured target, and 2 of the time tests were vamos
-clock-quantum artifacts; `import_file.py` and `time_res.py` were both
+real-hardware gaps are: 3 ssl, 1 select, 1 vfs, 1 platform = **6
+entries** (Phase 12 plus the viper long-shift fix cleared the entire
+native + viper emitter — see the movement notes above; the 5 remaining
+viper ptr16/ptr32 boundary failures are big-endian byte-order
+differences, moved to the platform-differences table below. The 3 socket
+tests and 2 sslcontext tests turned out to be emulator artifacts that
+pass on a correctly-configured target, 2 of the time tests were vamos
+clock-quantum artifacts, and `import_file.py` and `time_res.py` were both
 fixed — see the snapshot section above).
 
 | Test(s) | Cause | TODO |
 |---------|-------|------|
 | ~~`micropython/native_try.py`, `native_try_deep.py`, `native_with.py`~~ | **FIXED 2026-06-20 (Phase 12a).** `@micropython.native` `try`/`except`/`with` needed a real 68k NLR. | Done: `ports/amiga/nlr68k.S` + `nlr68k_jump.c` save D2–D7/A2–A6 in `nlr_buf_t` with D7 at `regs[0]`; `py/nlr.h` auto-detects `__m68k__`. Verified under vamos and on Amiberry; regression test `tests/ports/amiga/test_native_nlr_smoke.py`. |
 | ~~`micropython/native_closure.py`, `native_const.py`, `native_gen.py`~~ | **FIXED 2026-06-20 (Phase 12b).** Big-endian byte order: the emitter wrote `prelude_ptr_index` (and the generator `start_offset`) little-endian, but the 68k reads it back as a native `uintptr_t`, so index 1 became `0x01000000` and `child_table[]` indexed out of bounds. Any nested def / closure / generator inside `@micropython.native` crashed. | Done: byte-swap both words on `N_68K` in `py/emitnative.c`. Verified under vamos and on Amiberry; regression test `tests/ports/amiga/test_native_nested_smoke.py`. |
-| `micropython/viper_binop_arith.py`, `viper_binop_bitwise_uint.py`, `viper_misc2.py`, `viper_ptr16_load.py`, `viper_ptr16_load_boundary.py`, `viper_ptr16_store_boundary.py`, `viper_ptr32_load.py`, `viper_ptr32_load_boundary.py`, `viper_ptr32_store.py`, `viper_ptr32_store_boundary.py`, `viper_subscr_multi.py` | Phase 12 viper limits: register allocator caps at 1 local (D7) — many tests need ≥2 simultaneously live locals — and 16/32-bit pointer load/store opcodes aren't emitted on m68k. (`viper_try`/`viper_with`/`viper_globals` were in this bucket but **pass as of 2026-06-20** — they needed only the Phase 12a NLR.) | Two strands. (a) Extend `asm68k.h` / `emitnative.c` so viper can spill across D2–D7; (b) add `asm_68k_loadN` / `asm_68k_storeN` covering byte/word/long pointer ops. |
+| ~~`micropython/viper_binop_arith.py`, `viper_binop_bitwise_uint.py`, `viper_misc2.py`, `viper_subscr_multi.py`, `viper_ptr32_store.py`, `viper_ptr32_load.py`~~ | **FIXED 2026-06-20.** `asm68k.h` emitted word-size shift opcodes (`LSL.W`/`LSR.W`; `ASR` was even encoded as `ASL`), so any viper shift past bit 15 was wrong (`1<<30`→0, byte-assembly losing high bytes, `>>`-based length/index maths corrupting state). The "register allocator caps at 1 local" / "16-32-bit pointer opcodes missing" theory was wrong — those work; this single shift bug was the cause. | Done: emit `LSL.L`/`LSR.L`/`ASR.L` in `py/asm68k.h`. Verified under vamos and on Amiberry; regression test `tests/ports/amiga/test_viper_shift_smoke.py`. |
 | `extmod/ssl_basic.py`, `ssl_ioctl.py`, `ssl_keycert.py` | AmiSSL ships a subset of the OpenSSL API surface. (`ssl_sslcontext.py` and `ssl_sslcontext_verify_mode.py` were in this bucket but **pass on Amiberry** as of 2026-06-20 — they only failed because vamos has no AmiSSL.) Remaining suspects: certificate-format combinations and ioctl flag mappings. | Triage each `.py.out` vs `.py.exp` in `tests/results/` to attribute the divergence to either a real AmiSSL API gap (file an issue upstream / wrap with stubs) or a port-side wrapper bug in `ports/amiga/modssl.c`. |
 | ~~`extmod/socket_tcp_basic.py`, `socket_badconstructor.py`, `socket_fileno.py`~~ | vamos's `bsdsocket.library` stub is incomplete. | **Resolved 2026-06-20: all three PASS on Amiberry** against a real `bsdsocket.library`. vamos-only failures; no port work needed. |
 | `extmod/select_poll_basic.py` | The port doesn't expose `select()` / `poll()` over bsdsocket. | **Confirmed 2026-06-20: still FAILS on Amiberry** → genuine gap (not just a vamos limitation). Real TODO if select/poll support is wanted. |
@@ -595,9 +601,10 @@ reasons, matching the equivalent feature-check skips in `run-tests.py`:
 - `int_big*` / `*_intbig.py` — no arbitrary-precision ints
   (`MICROPY_LONGINT_IMPL_LONGLONG`).
 - `*_endian.py` — big-endian platform, most tests assume little-endian.
-- `viper_*` — `@micropython.native` is complete (Phase 12); the
-  remaining `viper_*` failures are the viper register-cap and
-  16/32-bit pointer-opcode gaps, the next emitter rework.
+- `native_*` / `viper_*` — the emitter is complete (Phase 12 + the
+  viper long-shift fix); these run, not skipped. The only remaining
+  `viper_ptr16/ptr32` boundary failures are big-endian byte-order
+  differences, listed in the platform-differences table above.
 - `cmd_*` / `repl_*` — need `# cmdline:` directives, regex `.exp`
   matching, and PTY interaction; only `tests/run-tests.py` can drive
   those.
