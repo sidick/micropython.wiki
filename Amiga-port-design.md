@@ -27,7 +27,7 @@ with file-system access, based on the `ports/minimal` template.
 | 9 | Networking via `bsdsocket.library` | ✅ |
 | 10 | Command-line argument parsing | ✅ |
 | 11 | CI build workflow | ✅ |
-| 12 | 68k native emitter rework (fix ASM_CALL_IND crash) | planned |
+| 12 | 68k native emitter rework (register NLR + big-endian byte order) | ✅ |
 | 13 | Interactive line editing at the REPL | ✅ |
 | 14 | Dynamic heap growth | ✅ |
 | 15 | *withdrawn* | — |
@@ -285,8 +285,8 @@ Calling convention: AmigaOS/cdecl, args pushed right-to-left.
   register-based NLR (`ports/amiga/nlr68k.S`).
 - Viper integer arithmetic on address registers is prevented by
   `MAX_REGS_FOR_LOCAL_VARS = 1`.
-- Some shapes of calling another function from a `@micropython.native` body
-  still crash — see Phase 12b.
+- Nested functions / closures / generators inside `@micropython.native` —
+  **fixed** in Phase 12b (big-endian prelude-index byte order).
 
 ## Phase 6 — Package imports ✅
 
@@ -386,11 +386,14 @@ Possible follow-ups (deferred):
 
 ---
 
-## Phase 12 — 68k native emitter rework (partially done)
+## Phase 12 — 68k native emitter rework (done)
 
-Two distinct gaps were tracked here. The NLR half is **done**; the
-native-call / closure / generator half remains and is broken out below
-as Phase 12b.
+Two distinct gaps were tracked here. Both are now **fixed**: 12a (the
+register NLR for `try`/`except`/`with`) and 12b (the big-endian
+prelude-index byte order behind the nested-function / closure /
+generator crashes). The remaining `@micropython.native` failures are all
+viper register/pointer-opcode gaps (tracked separately), not native
+emitter bugs.
 
 ### 12a — `try`/`except`/`with` in native mode ✅
 
@@ -431,36 +434,44 @@ longjmp, nested re-raise, propagation out of the native frame, balanced
 push/pop). The NLR asm touches no FPU registers, so the `68020fpu`
 variant is covered transitively.
 
-### 12b — native call / closure / generator crashes (open)
+### 12b — nested-function / closure / generator crashes ✅
 
-Independent of the NLR. When a `@micropython.native` body reaches code
-that goes through `mp_fun_table` in certain shapes, the CPU jumps off into
-the 68k vector-table area (`PC=0x404`, `SR=0x0700`) or to garbage and
-faults. `native_const`, `native_closure`, `native_gen` still crash this
-way (e.g. `native_gen`: `PC=760aa662`, a jump into garbage;
-`native_const`/`native_closure`: Invalid Memory Access on a
-high-byte-corrupted pointer such as `0x01000000`). The MOVEQ fix
-(`fb1aeab92`) cleared the bulk of the original `native_*` failures, but
-these residual shapes remain.
+Independent of the NLR. Any `@micropython.native` body that builds another
+function object — a nested `def`, a closure, or a generator — faulted with
+an Invalid Memory Access. `native_const`, `native_closure`, `native_gen`
+all crashed this way.
 
-**Probable causes (need investigation):**
+**Root cause: big-endian byte order.** The native emitter stores
+`prelude_ptr_index` in the first machine word of the function data via
+`mp_asm_base_data()` (`py/emitnative.c`). That helper emits the word
+**little-endian** (`*c++ = val; val >>= 8`) — fine for every other native
+target (x86/x64/arm/xtensa/riscv are all little-endian), but the 68k is
+the first big-endian native-emit target. At runtime
+`mp_obj_fun_native_get_prelude_ptr()` reads the word back as a native
+`uintptr_t`, so an index of `1` came back as `0x01000000` and the
+subsequent `child_table[prelude_ptr_index]` indexed ~64 MB out of bounds.
+That is the `0x01000000` / `addr | 0x04000000` (= `0x01000000 << 2`,
+pointer-array scale) fault seen in the dumps. The generator
+`start_offset` word, written the same way, had the same defect.
 
-1. **Prologue ordering.** `asm_68k_entry` does `LINK A5,#-N;
-   MOVEM.L D2-D7/A2-A4,-(SP); load D0..D3 from 8(A5)..20(A5)`. A4 is in the
-   saved set, so its value at function entry is whatever the parent left there.
-   `emitnative.c` loads A4 from the const table via `REG_PARENT_ARG_1` (D0)
-   through `asm_68k_ensure_areg` — verify A4 holds the right value when the
-   first `ASM_CALL_IND` runs.
-2. **Register clobbering through CALL_IND.** Bebbo cdecl says callers preserve
-   nothing; we save D2–D7/A2–A4 across the whole function, but every
-   `ASM_CALL_IND` may clobber A4 inside the callee. If the C function doesn't
-   preserve A4, the next CALL_IND sees garbage. Need per-call save/restore or
-   a different register.
-3. **Stack frame mismatch.** Verify `sp += MP_OBJ_ITER_BUF_NSLOTS - 1` and
-   friends match what `LINK A5, #-N` actually allocates.
+The earlier "A4 / `mp_fun_table` reload through `ASM_CALL_IND`" theory was
+wrong — `@micropython.native` → native-function **calls** already worked
+(a native function calling a top-level native function returns correctly);
+the crash was specifically in *creating* the function object.
 
-Start with the simplest repro (`native_const.py` line 14: nested native
-function returning 123, called from a wrapper) and work up.
+**Fix.** Byte-swap both words on `N_68K` (`__builtin_bswap32`) so they land
+in the machine's native big-endian order. The bswap is correct for both
+on-device JIT (host == target == big-endian) and any future 68k
+cross-compile (host little-endian, target big-endian) because it always
+produces big-endian bytes for the big-endian reader.
+
+`native_const`, `native_closure`, `native_gen` now pass under vamos and on
+Amiberry (`standard`). Full `micropython/` suite: 79 pass / 18 skip / 11
+fail, with **zero native failures** — all 11 remaining are viper
+register/pointer-opcode gaps. Regression test:
+`tests/ports/amiga/test_native_nested_smoke.py` (nested native def,
+plain nested def, closure with `nonlocal`, generator, generator `send`,
+nested def in a loop).
 
 ---
 
@@ -1963,15 +1974,14 @@ Sections, in order:
    `sys.path`, Workbench `SCRIPT=` tooltype.
 7. **Testing** — vamos + Amiberry one-paragraph each, pointer to
    the testing wiki page for the full runbook.
-8. **Limitations** — residual native emitter gaps (call/closure/generator
-   shapes, Phase 12b; `try/except`/`with` now work), viper
-   single-register-local cap, AmiSSL runtime requirement, 68000 not
-   supported.
+8. **Limitations** — `@micropython.viper` register/pointer-opcode gaps
+   (the `@micropython.native` emitter is now complete), AmiSSL runtime
+   requirement, 68000 not supported.
 9. **Further reading** — links to the design and testing wiki pages.
 
 Verified against the live phase status table: no planned-phase
-features leaked into the "Supported features" list. Phase 12b
-(residual native emitter rework), Phase 37 (`amiga.datatypes`), and Phase 39
+features leaked into the "Supported features" list. Phase 37
+(`amiga.datatypes`) and Phase 39
 (`extmod` opt-ins like `time.time()`, `hashlib.md5/sha1`, `btree`,
 `deflate` compress, `marshal`, `websocket`/`webrepl`) all stay
 off the README — listed under "Limitations" where relevant or
@@ -2616,7 +2626,7 @@ they want to use alongside the bundled ones.
 | Issue | Status | Fix |
 |-------|--------|-----|
 | ~~`try/except` in `@micropython.native` crashes~~ | **Fixed** (Phase 12a) | Register-based NLR in `nlr68k.S` + `nlr68k_jump.c` saving D2–D7/A2–A6 in `nlr_buf_t` |
-| Some native-call / closure / generator shapes crash | Known bug (Phase 12b) | `native_const`/`native_closure`/`native_gen`; A4/`REG_FUN_TABLE` reload through `ASM_CALL_IND` — see Phase 12b |
+| ~~Nested-function / closure / generator crashes in native~~ | **Fixed** (Phase 12b) | Big-endian byte order: byte-swap the `prelude_ptr_index` / generator `start_offset` words on `N_68K` in `py/emitnative.c` |
 | `@micropython.viper` limited to 1 register local (D7) | `MAX_REGS_FOR_LOCAL_VARS = 1` | 68k-specific viper register allocator, or accept stack-based locals |
 | `amiga.assigns()` resolved-target buffer is 256 bytes (`modamiga.c` line 265), tight for deeply-nested assigns on long-name filesystems | Surfaced during Phase 31 buffer audit | Bump to 1024 if a real-world case hits it; assign targets are usually short. |
 | REPL history file path is 256 bytes (`amiga_history.c` `AMIGA_HISTORY_PATH_MAX`), tight for unusual install locations | Surfaced during Phase 31 buffer audit | Bump to 1024; history file lives in `ENVARC:` by convention so unlikely to hit. |
