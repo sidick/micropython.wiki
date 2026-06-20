@@ -121,27 +121,36 @@ Run via `tools/amiga-vamos-run.sh` against the `standard` variant:
 | `float/`      | 68  | 54  | 11  | 3  | EXACT-mode precision at double-range edges |
 | `io/`         | 16  | 15  | 1   | 0  | `argv.py` now passes |
 | `import/`     | 30  | 29  | 0   | 1  | `import_file.py` (vamos host-path rewriting) |
-| `micropython/`| 108 | 70  | 18  | 20 | Remaining `native_*` / `viper_*` -- Phase 12 (NLR + viper register / pointer gaps); the bulk of the `native_*` set started passing after the asm68k MOVEQ fix |
+| `micropython/`| 108 | 73  | 18  | 17 | `native_try`/`native_try_deep`/`native_with` flipped to pass with the Phase 12a register NLR; remaining `native_*` / `viper_*` are Phase 12b (native-call/closure/generator) + viper register / pointer gaps |
 | `extmod/`     | 192 | 76  | 102 | 13 | vamos socket / select / time-quantum / vfs_userfs gaps; one known-flaky (`time_time_ns.py`) ignored |
 | `misc/`       | 14  | 6   | 8   | 0  | Skips: settrace, sys_exc_info, cexample |
 | `cmdline/`    | 27  | 9   | 2   | 14 | Unix-port-specific (REPL banner, `-v`, terminal editing); not re-run this snapshot -- vamos's stdin/stdout fan-out across run-tests.py worker fork hangs on the REPL tests, so the row carries the previous (2026-05-12) numbers verbatim |
 | `stress/`     | 13  | 12  | 0   | 1  | `bytecode_limit.py` parser memory pressure |
 
-Aggregate: **761 pass / 225 self-skip / 53 fail** out of 1042 files.
-Excluding Phase-12 native/viper failures, Unix-port-specific cmdline
-tests, vamos emulation gaps, and the `bytecode_limit.py` parser edge
-case, **4 individual tests fail** -- the same real platform
-differences as in the 2026-05-12 snapshot (m68k struct alignment,
-long-double EXACT-mode precision, vamos host-path rewriting).
+Aggregate: **764 pass / 225 self-skip / 50 fail** out of 1042 files
+(the `micropython/` +3/-3 below applied to the 2026-06-13 base of
+761/225/53). Excluding Phase-12 native/viper failures,
+Unix-port-specific cmdline tests, vamos emulation gaps, and the
+`bytecode_limit.py` parser edge case, **4 individual tests fail** --
+the same real platform differences as in the 2026-05-12 snapshot
+(m68k struct alignment, long-double EXACT-mode precision, vamos
+host-path rewriting).
 
 Notable movement vs the 2026-05-12 snapshot:
 
-- `micropython/`: **+27 pass / -27 fail.** The `asm_68k_moveq`
-  destination-register fix (commit `fb1aeab92`) unblocked every
-  `native_*` test that wasn't dependent on the still-missing 68k NLR
-  story. The remaining 20 failures all hit known Phase 12 limits:
-  `try/except` / `with` in native (needs `nlr68k.S`), viper's
-  one-register local cap, and viper pointer ops.
+- `micropython/` (Phase 12a, 2026-06-20): **+3 pass / -3 fail.** The
+  register-based 68k NLR (`ports/amiga/nlr68k.S` + `nlr68k_jump.c`)
+  flipped `native_try`, `native_try_deep` and `native_with` to pass,
+  confirmed by an A/B against the setjmp baseline (0/3 → 3/3) under
+  vamos and on Amiberry. The +3/-3 is the verified delta for those
+  tests; the NLR switch is interpreter-wide, so a full suite
+  re-capture is pending to confirm no movement elsewhere.
+- `micropython/` (2026-06-13): **+27 pass / -27 fail.** The
+  `asm_68k_moveq` destination-register fix (commit `fb1aeab92`)
+  unblocked every `native_*` test that wasn't dependent on the
+  then-missing 68k NLR. The remaining failures hit Phase 12b
+  (native-call/closure/generator) plus viper's one-register local cap
+  and viper pointer ops.
 - `io/argv.py`: now passes (was a vamos host-path rewriting
   failure); the path rewriting in `tools/amiga-vamos-run.sh`
   caught up.
@@ -179,8 +188,9 @@ gaps:
 
 So **7 of the 13** vamos failures are emulator artifacts, not port bugs;
 `import_file.py` and `time_res.py` were both then fixed outright (see
-below). The real-hardware failure set is now: 4 platform-diffs + 20 Phase-12
-native/viper + `select_poll_basic` + 3 AmiSSL
+below). The real-hardware failure set is now: 4 platform-diffs + 17 Phase-12b
+native/viper (was 20; `native_try`/`native_try_deep`/`native_with` fixed by
+the Phase 12a register NLR) + `select_poll_basic` + 3 AmiSSL
 (`ssl_basic`/`ssl_ioctl`/`ssl_keycert`) + `vfs_userfs` + `platform_basic`
 + `stress/bytecode_limit`.
 
@@ -253,8 +263,10 @@ each is a documented gap waiting on a specific piece of port work.
 Originally captured 2026-06-13 against commit `98a3a6e4c` (`standard`
 under vamos); **updated 2026-06-20 with real-Amiberry verification** of
 the socket / select / time / ssl bucket. After verification the genuine
-real-hardware gaps are: 6 native, 14 viper, 3 ssl, 1 select,
-1 vfs, 1 platform = **24 entries** (the 3 socket tests and 2 sslcontext
+real-hardware gaps are: 3 native, 14 viper, 3 ssl, 1 select,
+1 vfs, 1 platform = **21 entries** (Phase 12a's register NLR then fixed
+`native_try`/`native_try_deep`/`native_with`, dropping native from 6 to 3;
+the 3 socket tests and 2 sslcontext
 tests turned out to be emulator artifacts that pass on a correctly-configured
 target, and 2 of the time tests were vamos clock-quantum artifacts;
 `import_file.py` and `time_res.py` were both fixed — see the snapshot
@@ -262,8 +274,9 @@ section above).
 
 | Test(s) | Cause | TODO |
 |---------|-------|------|
-| `micropython/native_closure.py`, `native_const.py`, `native_gen.py`, `native_try.py`, `native_try_deep.py`, `native_with.py` | Phase 12 native emitter gap: `@micropython.native` needs the 68k NLR for `try`/`except`/`with`/closure scope-chain unwind. | Land `ports/amiga/nlr68k.S` saving D2–D7/A2–A5 in `nlr_buf_t`; wire it through `MICROPY_NLR_*`. Tracked in the design log's "Other known limitations" table. |
-| `micropython/viper_binop_arith.py`, `viper_binop_bitwise_uint.py`, `viper_globals.py`, `viper_misc2.py`, `viper_ptr16_load.py`, `viper_ptr16_load_boundary.py`, `viper_ptr16_store_boundary.py`, `viper_ptr32_load.py`, `viper_ptr32_load_boundary.py`, `viper_ptr32_store.py`, `viper_ptr32_store_boundary.py`, `viper_subscr_multi.py`, `viper_try.py`, `viper_with.py` | Phase 12 viper limits: register allocator caps at 1 local (D7) — many tests need ≥2 simultaneously live locals — and 16/32-bit pointer load/store opcodes aren't emitted on m68k. | Two strands. (a) Extend `asm68k.h` / `emitnative.c` so viper can spill across D2–D7; (b) add `asm_68k_loadN` / `asm_68k_storeN` covering byte/word/long pointer ops. The try/with subset additionally needs the NLR above. |
+| ~~`micropython/native_try.py`, `native_try_deep.py`, `native_with.py`~~ | **FIXED 2026-06-20 (Phase 12a).** `@micropython.native` `try`/`except`/`with` needed a real 68k NLR. | Done: `ports/amiga/nlr68k.S` + `nlr68k_jump.c` save D2–D7/A2–A6 in `nlr_buf_t` with D7 at `regs[0]`; `py/nlr.h` auto-detects `__m68k__`. Verified under vamos and on Amiberry; regression test `tests/ports/amiga/test_native_nlr_smoke.py`. |
+| `micropython/native_closure.py`, `native_const.py`, `native_gen.py` | Phase 12b native emitter gap, independent of the NLR: certain shapes of calling through `mp_fun_table` from a `@micropython.native` body (nested native call / closure scope-chain / generator) fault the CPU. | Investigate the A4/`REG_FUN_TABLE` reload through `ASM_CALL_IND` (per-call save/restore or a different register). See the design log's Phase 12b. |
+| `micropython/viper_binop_arith.py`, `viper_binop_bitwise_uint.py`, `viper_globals.py`, `viper_misc2.py`, `viper_ptr16_load.py`, `viper_ptr16_load_boundary.py`, `viper_ptr16_store_boundary.py`, `viper_ptr32_load.py`, `viper_ptr32_load_boundary.py`, `viper_ptr32_store.py`, `viper_ptr32_store_boundary.py`, `viper_subscr_multi.py`, `viper_try.py`, `viper_with.py` | Phase 12 viper limits: register allocator caps at 1 local (D7) — many tests need ≥2 simultaneously live locals — and 16/32-bit pointer load/store opcodes aren't emitted on m68k. | Two strands. (a) Extend `asm68k.h` / `emitnative.c` so viper can spill across D2–D7; (b) add `asm_68k_loadN` / `asm_68k_storeN` covering byte/word/long pointer ops. The `viper_try`/`viper_with` subset is unblocked on the NLR side by Phase 12a but still needs the viper register/pointer work. |
 | `extmod/ssl_basic.py`, `ssl_ioctl.py`, `ssl_keycert.py` | AmiSSL ships a subset of the OpenSSL API surface. (`ssl_sslcontext.py` and `ssl_sslcontext_verify_mode.py` were in this bucket but **pass on Amiberry** as of 2026-06-20 — they only failed because vamos has no AmiSSL.) Remaining suspects: certificate-format combinations and ioctl flag mappings. | Triage each `.py.out` vs `.py.exp` in `tests/results/` to attribute the divergence to either a real AmiSSL API gap (file an issue upstream / wrap with stubs) or a port-side wrapper bug in `ports/amiga/modssl.c`. |
 | ~~`extmod/socket_tcp_basic.py`, `socket_badconstructor.py`, `socket_fileno.py`~~ | vamos's `bsdsocket.library` stub is incomplete. | **Resolved 2026-06-20: all three PASS on Amiberry** against a real `bsdsocket.library`. vamos-only failures; no port work needed. |
 | `extmod/select_poll_basic.py` | The port doesn't expose `select()` / `poll()` over bsdsocket. | **Confirmed 2026-06-20: still FAILS on Amiberry** → genuine gap (not just a vamos limitation). Real TODO if select/poll support is wanted. |
@@ -577,8 +590,10 @@ reasons, matching the equivalent feature-check skips in `run-tests.py`:
 - `int_big*` / `*_intbig.py` — no arbitrary-precision ints
   (`MICROPY_LONGINT_IMPL_LONGLONG`).
 - `*_endian.py` — big-endian platform, most tests assume little-endian.
-- `native_*` / `viper_*` — Phase 12 (`@micropython.native` call support
-  is the next emitter rework).
+- `native_*` / `viper_*` — `try`/`except`/`with` fixed in Phase 12a
+  (register NLR); the residual `native_*` (call/closure/generator,
+  Phase 12b) and `viper_*` (register/pointer) gaps are the next
+  emitter rework.
 - `cmd_*` / `repl_*` — need `# cmdline:` directives, regex `.exp`
   matching, and PTY interaction; only `tests/run-tests.py` can drive
   those.

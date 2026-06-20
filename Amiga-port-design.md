@@ -152,8 +152,10 @@ share that path and aren't compatible.
 
 ### Exception handling (NLR)
 
-Uses `MICROPY_NLR_SETJMP (1)` — MicroPython's setjmp fallback. No 68k assembly
-NLR needed.
+Register-based NLR: `py/nlr.h` auto-detects `__m68k__` → `MICROPY_NLR_M68K`,
+implemented in `ports/amiga/nlr68k.S` + `nlr68k_jump.c` (Phase 12a). This
+replaced the original setjmp fallback, which was incompatible with the native
+emitter's `try`/`except`/`with` handling — see Phase 12a.
 
 ### GC and heap
 
@@ -201,7 +203,8 @@ Builds an AmigaOS `loadseg()`ble HUNK executable; confirmed running in Amiberry.
 
 Notable `mpconfigport.h` settings worth remembering:
 
-- `MICROPY_NLR_SETJMP (1)` — setjmp-based exceptions
+- Register-based NLR via `__m68k__` auto-detect (Phase 12a); `mpconfigport.h`
+  deliberately does *not* set `MICROPY_NLR_SETJMP`
 - `MICROPY_LONGINT_IMPL_LONGLONG` — `'q'`/`'Q'` struct codes and >30-bit
   literals need this; adds ~5 KB.
 - `MICROPY_ENABLE_PYSTACK (1)` — **not optional.** bebbo gcc 6.5's
@@ -276,14 +279,14 @@ Calling convention: AmigaOS/cdecl, args pushed right-to-left.
 `LINK A5,#-N; MOVEM.L D2-D7/A2-A4,-(SP)` for entry, branches always `.W` form,
 `CMP.L; Scc; ANDI.L #1`.
 
-**Known limitations** (also tracked as Phase 12):
+**Known limitations** (tracked as Phase 12):
 
-- `try/except` in native mode is broken — `NLR_BUF_IDX_LOCAL_1` falls inside
-  the `jmp_buf` and gets overwritten by `setjmp`.
+- `try/except`/`with` in native mode — **fixed** in Phase 12a via the
+  register-based NLR (`ports/amiga/nlr68k.S`).
 - Viper integer arithmetic on address registers is prevented by
   `MAX_REGS_FOR_LOCAL_VARS = 1`.
-- Calling another function from a `@micropython.native` body crashes — see
-  Phase 12.
+- Some shapes of calling another function from a `@micropython.native` body
+  still crash — see Phase 12b.
 
 ## Phase 6 — Package imports ✅
 
@@ -383,19 +386,58 @@ Possible follow-ups (deferred):
 
 ---
 
-## Phase 12 — 68k native emitter rework (planned)
+## Phase 12 — 68k native emitter rework (partially done)
 
-Phase 5 landed a working emitter, but only for the single-statement
-`return <const>` shape. The moment a `@micropython.native` body calls another
-function — anything that goes through `mp_fun_table` — the CPU jumps off into
-the 68k vector-table area (typically `PC=0x404`, `SR=0x0700`) and faults. About
-47 of the `tests/micropython/native_*.py` and `viper_*.py` tests fail in this
-pattern:
+Two distinct gaps were tracked here. The NLR half is **done**; the
+native-call / closure / generator half remains and is broken out below
+as Phase 12b.
 
-- `D0 = self_in` is correct on entry
-- `REG_FUN_TABLE` (A4) ends up pointing at random memory by the time
-  `ASM_CALL_IND` runs
-- The indirect `MOVEA.L (idx*4, A4), A0; JSR (A0)` then lands in the vector table
+### 12a — `try`/`except`/`with` in native mode ✅
+
+The native emitter carries the exception-handler PC in `REG_LOCAL_1`
+(D7) across the `nlr_push` call and reads it back from `nlr_buf` word
+index `NLR_BUF_IDX_LOCAL_1` (= 2, i.e. `regs[0]`; see `py/emit68k.c`).
+Under the setjmp NLR fallback that word lives inside the `jmp_buf` that
+`setjmp` overwrites, so every `try`/`except`/`with` inside a
+`@micropython.native` body faulted the CPU (Invalid Memory Access).
+
+Fixed with a register-based NLR:
+
+| File | Role |
+|------|------|
+| `ports/amiga/nlr68k.S` | `nlr_push` (saves the callee-saved set into `nlr_buf`) + `nlr_jump_tail` (restores it and resumes with D0=1) |
+| `ports/amiga/nlr68k_jump.c` | C `nlr_jump` — runs `MP_NLR_JUMP_HEAD`, tail-calls `nlr_jump_tail` |
+| `py/nlr.h` | `__m68k__` arch case → `MICROPY_NLR_M68K`, `MICROPY_NLR_NUM_REGS_M68K (13)` |
+
+`nlr_buf_t` layout (machine words): `prev`, `ret_val`, then `regs[13]`
+= **D7** (at `regs[0]`, the mandatory `NLR_BUF_IDX_LOCAL_1` slot), D2–D6,
+A2–A6, caller SP, return PC. The full AmigaOS callee-saved set is
+D2–D7/A2–A6 (A6 is gcc's frame pointer, A4 a possible baserel base) — the
+original "D2–D7/A2–A5" estimate was one register short. `nlr_push` and the
+register restore are hand-written assembly because bebbo gcc 6.5 has no
+`naked` attribute on m68k; only `nlr_jump`'s bookkeeping stays in C. The
+port also stops forcing `MICROPY_NLR_SETJMP` in `mpconfigport.h` so the
+`py/nlr.h` auto-detect engages.
+
+`native_try`, `native_try_deep`, `native_with` now pass under vamos and
+on real Kickstart (Amiberry, `standard`); the setjmp baseline failed all
+three. Regression test: `tests/ports/amiga/test_native_nlr_smoke.py`
+(try/except/finally, `with` enter/exit ordering, locals surviving the
+longjmp, nested re-raise, propagation out of the native frame, balanced
+push/pop). The NLR asm touches no FPU registers, so the `68020fpu`
+variant is covered transitively.
+
+### 12b — native call / closure / generator crashes (open)
+
+Independent of the NLR. When a `@micropython.native` body reaches code
+that goes through `mp_fun_table` in certain shapes, the CPU jumps off into
+the 68k vector-table area (`PC=0x404`, `SR=0x0700`) or to garbage and
+faults. `native_const`, `native_closure`, `native_gen` still crash this
+way (e.g. `native_gen`: `PC=760aa662`, a jump into garbage;
+`native_const`/`native_closure`: Invalid Memory Access on a
+high-byte-corrupted pointer such as `0x01000000`). The MOVEQ fix
+(`fb1aeab92`) cleared the bulk of the original `native_*` failures, but
+these residual shapes remain.
 
 **Probable causes (need investigation):**
 
@@ -415,10 +457,6 @@ pattern:
 
 Start with the simplest repro (`native_const.py` line 14: nested native
 function returning 123, called from a wrapper) and work up.
-
-`try/except` in native mode is the other gap — `NLR_BUF_IDX_LOCAL_1` falls
-inside the `jmp_buf` that `setjmp` overwrites. Needs a 68k assembly NLR
-(`nlr68k.S`) that saves/restores D2–D7/A2–A5 in the `nlr_buf_t`.
 
 ---
 
@@ -1921,14 +1959,15 @@ Sections, in order:
    `sys.path`, Workbench `SCRIPT=` tooltype.
 7. **Testing** — vamos + Amiberry one-paragraph each, pointer to
    the testing wiki page for the full runbook.
-8. **Limitations** — 68k NLR (`try/except` in `@micropython.native`),
-   viper single-register-local cap, AmiSSL runtime requirement,
-   68000 not supported.
+8. **Limitations** — residual native emitter gaps (call/closure/generator
+   shapes, Phase 12b; `try/except`/`with` now work), viper
+   single-register-local cap, AmiSSL runtime requirement, 68000 not
+   supported.
 9. **Further reading** — links to the design and testing wiki pages.
 
 Verified against the live phase status table: no planned-phase
-features leaked into the "Supported features" list. Phase 12
-(68k NLR rework), Phase 37 (`amiga.datatypes`), and Phase 39
+features leaked into the "Supported features" list. Phase 12b
+(residual native emitter rework), Phase 37 (`amiga.datatypes`), and Phase 39
 (`extmod` opt-ins like `time.time()`, `hashlib.md5/sha1`, `btree`,
 `deflate` compress, `marshal`, `websocket`/`webrepl`) all stay
 off the README — listed under "Limitations" where relevant or
@@ -2572,7 +2611,8 @@ they want to use alongside the bundled ones.
 
 | Issue | Status | Fix |
 |-------|--------|-----|
-| `try/except` in `@micropython.native` crashes | Known bug | Needs a 68k assembly NLR (`nlr68k.S`) saving D2–D7/A2–A5 in `nlr_buf_t` |
+| ~~`try/except` in `@micropython.native` crashes~~ | **Fixed** (Phase 12a) | Register-based NLR in `nlr68k.S` + `nlr68k_jump.c` saving D2–D7/A2–A6 in `nlr_buf_t` |
+| Some native-call / closure / generator shapes crash | Known bug (Phase 12b) | `native_const`/`native_closure`/`native_gen`; A4/`REG_FUN_TABLE` reload through `ASM_CALL_IND` — see Phase 12b |
 | `@micropython.viper` limited to 1 register local (D7) | `MAX_REGS_FOR_LOCAL_VARS = 1` | 68k-specific viper register allocator, or accept stack-based locals |
 | `amiga.assigns()` resolved-target buffer is 256 bytes (`modamiga.c` line 265), tight for deeply-nested assigns on long-name filesystems | Surfaced during Phase 31 buffer audit | Bump to 1024 if a real-world case hits it; assign targets are usually short. |
 | REPL history file path is 256 bytes (`amiga_history.c` `AMIGA_HISTORY_PATH_MAX`), tight for unusual install locations | Surfaced during Phase 31 buffer audit | Bump to 1024; history file lives in `ENVARC:` by convention so unlikely to hit. |
