@@ -630,3 +630,33 @@ modern-CDN close-after-handshake behaviour (Cloudflare / GitHub),
 reproduced with AmiSSL's own `s_client`, below the MicroPython layer,
 and tracked in [AmiSSL issue notes](Phase-28-amissl-issue) — not a
 Phase 28 blocker.
+
+### Follow-up 2026-06-20 — upstream extmod ssl tests pass
+
+The original Step 4 `wrap_socket` only handled the client-over-real-
+`bsdsocket` case via `SSL_set_fd`, which structurally can't wrap a
+fileno-less stream object (`io.BytesIO`, `TestSocket`). The upstream
+`extmod/ssl_basic`, `ssl_ioctl`, and `ssl_keycert` tests all drive the
+legacy module-level `ssl.wrap_socket(...)` over such fake sockets, so
+they failed. Extended `modssl.c` to make all three pass unmodified:
+
+- **Module-level `ssl.wrap_socket(...)`** — the legacy one-shot helper
+  (`server_side` / `key` / `cert` / `cert_reqs` / `server_hostname` /
+  `do_handshake`), mirroring micropython-lib's `ssl.py` shim natively.
+- **`SSLContext.load_cert_chain(cert, key)`** — DER load via
+  `SSL_CTX_use_PrivateKey_ASN1` / `SSL_CTX_use_certificate_ASN1`, with
+  the upstream error contract (bad key → `ValueError('invalid key')`,
+  cert `None` → `TypeError`, bad cert → `ValueError('invalid cert')`).
+- **Stream-BIO transport** — the fd path (and so urequests' HTTPS
+  client) is left byte-for-byte unchanged; fileno-less stream objects
+  and `server_side` sockets instead drive AmiSSL through a memory BIO
+  pair (`BIO_new_bio_pair`), with a pump that shuttles ciphertext
+  to/from the Python stream in *our* frames — never inside an AmiSSL
+  callback, so the stream methods are free to allocate/GC/raise. This
+  is what the `AMISSL_CB` macro was reserved for, now realised without
+  needing a library-into-interpreter callback at all.
+- **`setblocking` propagation, `ioctl` exposure, mbedtls-style
+  POLL→`NVAL` / CLOSE pass-down** — to match `ssl_basic` / `ssl_ioctl`.
+
+Verified under Amiberry (python.uae, real AmiSSL v5) on 2026-06-20: all
+three tests match their shipped `.exp` byte-for-byte.
