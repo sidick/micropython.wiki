@@ -421,7 +421,11 @@ port also stops forcing `MICROPY_NLR_SETJMP` in `mpconfigport.h` so the
 
 `native_try`, `native_try_deep`, `native_with` now pass under vamos and
 on real Kickstart (Amiberry, `standard`); the setjmp baseline failed all
-three. Regression test: `tests/ports/amiga/test_native_nlr_smoke.py`
+three. A full `micropython/` re-run under vamos (2026-06-20) measured
+**+6 pass / -6 fail with zero regressions**: the NLR also unblocked
+`viper_try`, `viper_with` and `viper_globals`, which turned out to need
+only the NLR and not the still-pending viper register/pointer work.
+Regression test: `tests/ports/amiga/test_native_nlr_smoke.py`
 (try/except/finally, `with` enter/exit ordering, locals surviving the
 longjmp, nested re-raise, propagation out of the native frame, balanced
 push/pop). The NLR asm touches no FPU registers, so the `68020fpu`
