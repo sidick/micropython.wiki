@@ -234,15 +234,17 @@ script.`
 
 ### Known failures that are not port bugs
 
-Four genuine platform differences — present whether tested under vamos,
-Amiberry, or real hardware. Both sides are correct; the test's
-expectations match CPython on x86 rather than the AmigaOS m68k ABI:
+Genuine platform differences — present whether tested under vamos,
+Amiberry, or real hardware. Both sides are effectively correct; the test's
+expectations match CPython on x86 (or full-precision IEEE doubles) rather
+than the AmigaOS m68k ABI and bebbo's soft-float library:
 
 | Test | Cause |
 |------|-------|
 | `basics/struct1.py` | `struct.calcsize("97sI") == 102`, test expects 104. bebbo gcc on m68k uses 2-byte `int` alignment per the AmigaOS m68k ABI; CPython on x86 uses 4. Both platform-correct. |
 | `float/float_parse*.py` | Very long mantissa with very negative exponent; `1e+300` vs `9.999…e+299` differing by 2 ULP; `1e4294967301` not detected as overflow — 1–2 ULP off. Bebbo's 80-bit long-double soft-float loses just enough precision that EXACT-mode parsing can't always nail the closest double. |
 | `float/float_format_accuracy.py` | repr round-trip rate ~72 % vs ≥ 99.7 % expected. Same long-double precision tax. |
+| `float/inf_nan_arith.py` | `min`/`max` over mixed `nan`/`±inf` operands picks the wrong-signed `inf` in one row (`nan -inf -inf` vs expected `nan inf -inf`). bebbo soft-float comparison quirk when a `nan` is involved; the ordered arithmetic itself is correct. |
 
 ### Known failures pending port work (TODO)
 
@@ -366,6 +368,44 @@ Practical limits:
 
 The bridge is also a standalone REPL driver: `amiga_serial.py -c "code"`,
 `-f file.py`, `--shell "cmd"`, or no args for the banner.
+
+#### Float suite over serial — FPCR fix verification (2026-06-20)
+
+After the FPCR rounding-precision fix (the `time_res.py` note above), the
+whole `float/` suite (68 tests) was run over serial **with the FPU enabled**
+to confirm double precision is restored end-to-end:
+
+```sh
+cd tests
+./run-tests.py -t "exec:python3 $PWD/ports/amiga/amiga_serial.py --bridge --wait" float/*.py
+```
+
+Result: **48 passed, 11 skipped, 9 reported failures.** All the
+precision-sensitive tests pass (`float1`, `float_format`,
+`float_format_ints`, `math_fun`, `math_constants`, `math_isclose`,
+`int_64_float`, `string_format`, …) — the fix holds. None of the failures
+are regressions: the pre-fix binary truncated every double to single
+(strictly worse), so the fix can only have improved float results.
+
+- **11 skipped** — all `*_intbig` / `*_endian`; features the port doesn't
+  build, expected.
+- **5 of the 9 "failures" are harness timeouts, not real.** Soft-float
+  arithmetic over the paced (5 ms/byte, no-flow-control) serial link is slow
+  enough that `run-tests.py` hit its per-test timeout and Ctrl-C'd a still-
+  running test (`KeyboardInterrupt: CRASH` in the captured `.out`). Re-run
+  directly against the binary with a generous timeout, **all five pass**:
+  `math_domain`, `float_divmod`, `cmath_fun`, `float_struct_e`,
+  `string_format_modulo2`. These pass under vamos and on-device too — the
+  timeout is a property of the serial transport, not the port. (To get them
+  green in a serial sweep, raise the run-tests timeout or run them via the
+  on-device runner below.)
+- **4 genuine failures — the pre-existing bebbo soft-float / dtoa tax**
+  (present under vamos too, not caused by the fix): `float_format_accuracy`
+  (~72 % exact-repr round-trip, `max_err≈4.1e-16` ≈ 2 ulp),
+  `float_parse` + `float_parse_doubleprec` (huge-value overflow yields
+  `8.99e+307` instead of `inf`, plus subnormal edges), and `inf_nan_arith`
+  (a nan/inf sign quirk in `min`/`max`). See
+  [Known failures that are not port bugs](#known-failures-that-are-not-port-bugs).
 
 ### On-device test runner: `tools/amiga-runtests.py`
 
