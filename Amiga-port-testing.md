@@ -10,6 +10,11 @@ Three paths to test the port, each suited to a different stage of work:
 
 For day-to-day work, vamos. For anything that needs Kickstart, an emulator. CI gives you the same binary you'd ship.
 
+> **Looking for what passes?** [Amiga port test status](Amiga-port-test-status)
+> is the at-a-glance table — every port-local smoke test, the upstream-suite
+> snapshot, and the remaining real-hardware failures. This page is the
+> *runbook* (how to run each path); that page is the *scoreboard*.
+
 ---
 
 ## 1. Vamos (recommended for iteration)
@@ -111,97 +116,34 @@ AMIGA_VARIANT=68040 tools/amiga-vamos-repl.sh
 
 Pipe input is unaffected; only interactive sessions need the wrapper.
 
-### Suite snapshot — 2026-06-02
+### Suite results
 
-Run via `tools/amiga-vamos-run.sh` against the `standard` variant:
+The per-directory pass/skip/fail breakdown, the 31-test smoke matrix, and
+the remaining real-hardware failures (genuine gaps vs platform differences)
+live on the [Amiga port test status](Amiga-port-test-status) scoreboard.
 
-| Directory | Files | Pass | Self-skip | Fail | Notes |
-|-----------|------:|-----:|----------:|-----:|-------|
-| `basics/`     | 574 | 490 | 83  | 1  | `struct1.py` (bebbo ABI alignment) |
-| `float/`      | 68  | 54  | 11  | 3  | EXACT-mode precision at double-range edges |
-| `io/`         | 16  | 15  | 1   | 0  | `argv.py` now passes |
-| `import/`     | 30  | 29  | 0   | 1  | `import_file.py` (vamos host-path rewriting) |
-| `micropython/`| 108 | 85  | 18  | 5  | Emitter complete: NLR (12a) + big-endian byte order (12b) + viper long-shift fix flipped 15 tests; the 5 remaining failures are all big-endian/little-endian byte-order differences in the viper ptr16/ptr32 boundary tests (platform differences, not bugs) |
-| `extmod/`     | 192 | 76  | 102 | 13 | vamos socket / select / time-quantum / vfs_userfs gaps; one known-flaky (`time_time_ns.py`) ignored |
-| `misc/`       | 14  | 6   | 8   | 0  | Skips: settrace, sys_exc_info, cexample |
-| `cmdline/`    | 27  | 9   | 2   | 14 | Unix-port-specific (REPL banner, `-v`, terminal editing); not re-run this snapshot -- vamos's stdin/stdout fan-out across run-tests.py worker fork hangs on the REPL tests, so the row carries the previous (2026-05-12) numbers verbatim |
-| `stress/`     | 13  | 12  | 0   | 1  | `bytecode_limit.py` parser memory pressure |
+Latest full vamos re-run (2026-06-20, `standard`, dirs `basics float io
+import micropython extmod misc stress`): **752 pass / 40 fail / 223
+self-skip, no regressions** — every failure is a documented category
+(platform difference, vamos emulation gap, or Unix-port-only cmdline test).
+Excluding those, **4 individual tests fail** as real platform differences
+(m68k struct alignment, long-double EXACT-mode precision). The native +
+viper emitter is functionally complete after Phase 12; the only
+`micropython/` failures left are the viper `ptr16`/`ptr32` boundary
+byte-order differences.
 
-Aggregate: **776 pass / 225 self-skip / 38 fail** out of 1042 files
-(the `micropython/` +15/-15 below applied to the 2026-06-13 base of
-761/225/53; the full `micropython/` suite was re-run under vamos on
-2026-06-20). Excluding the viper ptr16/ptr32 byte-order differences,
-Unix-port-specific cmdline tests, vamos emulation gaps, and the
-`bytecode_limit.py` parser edge case, **4 individual tests fail** --
-the same real platform differences as in the 2026-05-12 snapshot
-(m68k struct alignment, long-double EXACT-mode precision, vamos
-host-path rewriting).
+### Real-Amiberry verification & fixes (2026-06-20)
 
-Notable movement vs the 2026-05-12 snapshot:
+The failing `extmod/` surfaces were run on **real Amiberry** via the
+`run-tests.py -t` serial path (below), splitting the vamos failures into
+real passes vs genuine gaps: **7 of 13 vamos failures are emulator
+artifacts** (3 socket, 2 sslcontext, 2 time) that pass on a
+correctly-configured target. Two were then fixed outright — `time_res.py`
+and `import_file.py`. The genuine real-hardware gaps and the per-test
+verdict breakdown are on the
+[scoreboard](Amiga-port-test-status#remaining-real-hardware-failures).
 
-- `micropython/` (Phase 12, 2026-06-20): **+15 pass / -15 fail** total,
-  measured by full `micropython/` re-runs under vamos with zero
-  regressions. Phase 12a (register NLR, `ports/amiga/nlr68k.S` +
-  `nlr68k_jump.c`) flipped `native_try`, `native_try_deep`, `native_with`,
-  `viper_try`, `viper_with`, `viper_globals` (the viper try/with/globals
-  cases needed only the NLR). Phase 12b (big-endian `prelude_ptr_index`
-  byte-order fix in `py/emitnative.c`) flipped `native_const`,
-  `native_closure`, `native_gen`. The viper long-shift fix (`asm68k.h`
-  LSL/LSR/ASR emitted word-size, not long) then flipped `viper_binop_arith`,
-  `viper_binop_bitwise_uint`, `viper_misc2`, `viper_subscr_multi`,
-  `viper_ptr32_store`, `viper_ptr32_load` (all depended on a shift past
-  bit 15). The emitter is now functionally complete; the 5 remaining
-  failures are big-endian/little-endian byte-order differences in the
-  viper ptr16/ptr32 boundary tests (see the platform-differences table).
-  All fixes confirmed on Amiberry.
-- `micropython/` (2026-06-13): **+27 pass / -27 fail.** The
-  `asm_68k_moveq` destination-register fix (commit `fb1aeab92`)
-  unblocked every `native_*` test that wasn't dependent on the
-  then-missing 68k NLR or the big-endian byte-order bug.
-- `io/argv.py`: now passes (was a vamos host-path rewriting
-  failure); the path rewriting in `tools/amiga-vamos-run.sh`
-  caught up.
-- `extmod/`: net file count dropped 205 → 192 (13 tests removed
-  upstream); on the larger active set, pass count rose 67 → 76 as
-  more surfaces became reachable after Phase 39's hashlib /
-  deflate / btree additions.
-
-### Re-run + Amiberry verification — 2026-06-20
-
-vamos re-run (`standard`, dirs `basics float io import micropython extmod
-misc stress`, same exclusions): **752 pass / 40 fail / 223 self-skip**,
-**no regressions** — every failure is a previously-documented category.
-
-For the first time the failing `extmod/` surfaces were also run on **real
-Amiberry** via the new `run-tests.py -t` serial path (above). This splits
-the vamos "re-run under Amiberry" TODO bucket into real passes vs genuine
-gaps:
-
-| Test | vamos | Amiberry | Verdict |
-|------|:-----:|:--------:|---------|
-| `extmod/socket_tcp_basic.py`     | FAIL | **PASS** | vamos bsdsocket stub only |
-| `extmod/socket_badconstructor.py`| FAIL | **PASS** | vamos bsdsocket stub only |
-| `extmod/socket_fileno.py`        | FAIL | **PASS** | vamos bsdsocket stub only |
-| `extmod/time_ms_us.py`           | FAIL | **PASS** | vamos ~10 ms clock quantum |
-| `extmod/time_time_ns.py`         | FAIL | **PASS** | vamos clock quantum (also flaky-tagged) |
-| `extmod/ssl_sslcontext.py`       | FAIL | **PASS** | needed real AmiSSL |
-| `extmod/ssl_sslcontext_verify_mode.py` | FAIL | **PASS** | needed real AmiSSL |
-| `extmod/select_poll_basic.py`    | FAIL | FAIL | genuine: no `select()`/`poll()` on the port |
-| `extmod/time_res.py`             | FAIL | FAIL→**fixed** | `time.time()` froze: a port bug left the 68881 FPCR rounding-precision at single, so `mathieeedoubbas`'s FPU path truncated every double. **Fixed** by resetting FPCR at startup; passes with the FPU enabled. See note below. |
-| `extmod/ssl_basic.py`            | FAIL | FAIL | genuine: AmiSSL API gap |
-| `extmod/ssl_ioctl.py`            | FAIL | FAIL | genuine: AmiSSL API gap |
-| `extmod/ssl_keycert.py`          | FAIL | FAIL | genuine: AmiSSL API gap |
-| `import/import_file.py`          | FAIL | FAIL→**fixed** | absolute `__file__`; **fixed** by the sys.path[0] change below (vamos + on-device now pass; `-t` still ImportError, a harness limit) |
-
-So **7 of the 13** vamos failures are emulator artifacts, not port bugs;
-`import_file.py` and `time_res.py` were both then fixed outright (see
-below). The real-hardware failure set is now: 4 platform-diffs + 5 viper
-ptr16/ptr32 byte-order differences (was 20 native/viper; Phase 12 and the
-viper long-shift fix cleared the entire emitter, leaving only big-endian
-vs little-endian-`.exp` differences — themselves platform diffs) +
-`select_poll_basic` + 3 AmiSSL
-(`ssl_basic`/`ssl_ioctl`/`ssl_keycert`) + `vfs_userfs` + `platform_basic`
-+ `stress/bytecode_limit`.
+#### Two port bugs found and fixed via testing (2026-06-20)
 
 **`time_res.py` was a port bug, fixed 2026-06-20 (FPCR rounding
 precision).** It failed because `time.time()` was frozen: with an FPU
@@ -251,50 +193,15 @@ the on-device runner, all 30 `import/` tests pass, sibling imports still
 work. Committed `ports/amiga: Keep sys.path[0] relative for a basename
 script.`
 
-### Known failures that are not port bugs
+### Where to find the failure breakdown
 
-Genuine platform differences — present whether tested under vamos,
-Amiberry, or real hardware. Both sides are effectively correct; the test's
-expectations match CPython on x86 (or full-precision IEEE doubles) rather
-than the AmigaOS m68k ABI and bebbo's soft-float library:
-
-| Test | Cause |
-|------|-------|
-| `basics/struct1.py` | `struct.calcsize("97sI") == 102`, test expects 104. bebbo gcc on m68k uses 2-byte `int` alignment per the AmigaOS m68k ABI; CPython on x86 uses 4. Both platform-correct. |
-| `float/float_parse*.py` | Very long mantissa with very negative exponent; `1e+300` vs `9.999…e+299` differing by 2 ULP; `1e4294967301` not detected as overflow — 1–2 ULP off. Bebbo's 80-bit long-double soft-float loses just enough precision that EXACT-mode parsing can't always nail the closest double. |
-| `float/float_format_accuracy.py` | repr round-trip rate ~72 % vs ≥ 99.7 % expected. Same long-double precision tax. |
-| `float/inf_nan_arith.py` | `min`/`max` over mixed `nan`/`±inf` operands picks the wrong-signed `inf` in one row (`nan -inf -inf` vs expected `nan inf -inf`). bebbo soft-float comparison quirk when a `nan` is involved; the ordered arithmetic itself is correct. |
-| `micropython/viper_ptr16_load.py`, `viper_ptr16_load_boundary.py`, `viper_ptr16_store_boundary.py`, `viper_ptr32_load_boundary.py`, `viper_ptr32_store_boundary.py` | `@micropython.viper` `ptr16`/`ptr32` load/store are raw machine memory accesses, so a multi-byte value is read/written in the CPU's native byte order. The m68k is big-endian (`0x3231` for bytes `31 32`); the `.exp` files were generated on little-endian x86 (`0x3132`). Both are correct for their platform — the byte-uniform `viper_ptr*` tests (e.g. `viper_ptr32_store` storing `0x42424242`) pass. No fix possible without diverging from native pointer semantics. |
-
-### Known failures pending port work (TODO)
-
-Tests below fail on the current `amiga-port` head. None are regressions;
-each is a documented gap waiting on a specific piece of port work.
-Originally captured 2026-06-13 against commit `98a3a6e4c` (`standard`
-under vamos); **updated 2026-06-20 with real-Amiberry verification** of
-the socket / select / time / ssl bucket. After verification the genuine
-real-hardware gaps are: 3 ssl, 1 select, 1 vfs, 1 platform = **6
-entries** (Phase 12 plus the viper long-shift fix cleared the entire
-native + viper emitter — see the movement notes above; the 5 remaining
-viper ptr16/ptr32 boundary failures are big-endian byte-order
-differences, moved to the platform-differences table below. The 3 socket
-tests and 2 sslcontext tests turned out to be emulator artifacts that
-pass on a correctly-configured target, 2 of the time tests were vamos
-clock-quantum artifacts, and `import_file.py` and `time_res.py` were both
-fixed — see the snapshot section above).
-
-| Test(s) | Cause | TODO |
-|---------|-------|------|
-| ~~`micropython/native_try.py`, `native_try_deep.py`, `native_with.py`~~ | **FIXED 2026-06-20 (Phase 12a).** `@micropython.native` `try`/`except`/`with` needed a real 68k NLR. | Done: `ports/amiga/nlr68k.S` + `nlr68k_jump.c` save D2–D7/A2–A6 in `nlr_buf_t` with D7 at `regs[0]`; `py/nlr.h` auto-detects `__m68k__`. Verified under vamos and on Amiberry; regression test `tests/ports/amiga/test_native_nlr_smoke.py`. |
-| ~~`micropython/native_closure.py`, `native_const.py`, `native_gen.py`~~ | **FIXED 2026-06-20 (Phase 12b).** Big-endian byte order: the emitter wrote `prelude_ptr_index` (and the generator `start_offset`) little-endian, but the 68k reads it back as a native `uintptr_t`, so index 1 became `0x01000000` and `child_table[]` indexed out of bounds. Any nested def / closure / generator inside `@micropython.native` crashed. | Done: byte-swap both words on `N_68K` in `py/emitnative.c`. Verified under vamos and on Amiberry; regression test `tests/ports/amiga/test_native_nested_smoke.py`. |
-| ~~`micropython/viper_binop_arith.py`, `viper_binop_bitwise_uint.py`, `viper_misc2.py`, `viper_subscr_multi.py`, `viper_ptr32_store.py`, `viper_ptr32_load.py`~~ | **FIXED 2026-06-20.** `asm68k.h` emitted word-size shift opcodes (`LSL.W`/`LSR.W`; `ASR` was even encoded as `ASL`), so any viper shift past bit 15 was wrong (`1<<30`→0, byte-assembly losing high bytes, `>>`-based length/index maths corrupting state). The "register allocator caps at 1 local" / "16-32-bit pointer opcodes missing" theory was wrong — those work; this single shift bug was the cause. | Done: emit `LSL.L`/`LSR.L`/`ASR.L` in `py/asm68k.h`. Verified under vamos and on Amiberry; regression test `tests/ports/amiga/test_viper_shift_smoke.py`. |
-| `extmod/ssl_basic.py`, `ssl_ioctl.py`, `ssl_keycert.py` | AmiSSL ships a subset of the OpenSSL API surface. (`ssl_sslcontext.py` and `ssl_sslcontext_verify_mode.py` were in this bucket but **pass on Amiberry** as of 2026-06-20 — they only failed because vamos has no AmiSSL.) Remaining suspects: certificate-format combinations and ioctl flag mappings. | Triage each `.py.out` vs `.py.exp` in `tests/results/` to attribute the divergence to either a real AmiSSL API gap (file an issue upstream / wrap with stubs) or a port-side wrapper bug in `ports/amiga/modssl.c`. |
-| ~~`extmod/socket_tcp_basic.py`, `socket_badconstructor.py`, `socket_fileno.py`~~ | vamos's `bsdsocket.library` stub is incomplete. | **Resolved 2026-06-20: all three PASS on Amiberry** against a real `bsdsocket.library`. vamos-only failures; no port work needed. |
-| `extmod/select_poll_basic.py` | The port doesn't expose `select()` / `poll()` over bsdsocket. | **Confirmed 2026-06-20: still FAILS on Amiberry** → genuine gap (not just a vamos limitation). Real TODO if select/poll support is wanted. |
-| ~~`extmod/time_res.py`~~ | `time.time()` was frozen. | **Fixed 2026-06-20 — port bug (FPCR rounding precision).** The bebbo C startup left the 68881 FPCR rounding-precision field at single, so `mathieeedoubbas`'s direct-FPU path truncated every double, collapsing `time.time()`. Fixed by resetting FPCR to double precision at startup (`amiga_fpu_fix_rounding()` in `main.c`, guarded by `AttnFlags`); passes with the FPU enabled. `time_ms_us.py`/`time_time_ns.py` also pass on Amiberry (they only failed on vamos's ~10 ms clock quantum). |
-| `import/import_file.py` | **FIXED 2026-06-20** (vamos + on-device). The absolute-`__file__` half is resolved: `main.c` now leaves `sys.path[0]` as `""` for a basename script instead of the absolute `NameFromLock` cwd, so `import1b.__file__` is the relative `import1b.py` matching CPython/unix. All 30 `import/` tests pass under vamos. | Over `run-tests.py -t` the test still raises `ImportError` — the board harness ships no sibling modules (test source sent plain in `emit=bytecode`), so `import import1b` isn't on the target's `sys.path`. Generic board limitation, not a port bug; nothing further to do unless `-t` gains sibling-shipping. |
-| `extmod/vfs_userfs.py` | The test mounts a Python-defined VFS at `/`, which collides with the port's built-in `VfsAmiga` already mounted at `/` by `main.c`. | Either skip this test for the Amiga port, or rework `vfs_amiga.c` to permit a runtime unmount of the default root so userfs can take over. The first is the pragmatic answer. |
-| `extmod/platform_basic.py` | Port reports `sys.platform = "amiga"`; the test's expected-platforms list doesn't include it. | Decide whether to upstream "amiga" into `extmod/modplatform.c` (preferred), or carry a downstream `.py.exp` override (`tests/extmod/platform_basic.py.exp.amiga` or similar). |
+The genuine real-hardware gaps (TODO), the environmental cases, and the
+won't-fix platform differences — m68k struct alignment, bebbo soft-float
+precision, big-endian viper `ptr16`/`ptr32` — are tabulated on the
+[Amiga port test status](Amiga-port-test-status#remaining-real-hardware-failures)
+scoreboard. The triage aid below — bebbo's broken soft-float helpers —
+stays here because it's what you reach for when an *arithmetic* result
+looks wrong.
 
 ### Bebbo soft-float library bugs
 
@@ -427,6 +334,11 @@ command is overridable via `AMIGA_SERIAL_MP` (e.g.
 
 #### Float suite over serial — FPCR fix verification (2026-06-20)
 
+Re-ran the whole `float/` suite over serial with the FPU enabled to confirm the FPCR fix end-to-end: **48 pass / 11 skip / 9 reported failures**. All precision-sensitive tests pass; 5 of the 9 were the lingering-Ctrl-C transport bug (since fixed), the other 4 are the pre-existing bebbo soft-float / dtoa tax ([scoreboard](Amiga-port-test-status#platform-differences-wont-fix)).
+
+<details><summary>Full run breakdown</summary>
+
+
 After the FPCR rounding-precision fix (the `time_res.py` note above), the
 whole `float/` suite (68 tests) was run over serial **with the FPU enabled**
 to confirm double precision is restored end-to-end:
@@ -458,9 +370,16 @@ are regressions: the pre-fix binary truncated every double to single
   `float_parse` + `float_parse_doubleprec` (huge-value overflow yields
   `8.99e+307` instead of `inf`, plus subnormal edges), and `inf_nan_arith`
   (a nan/inf sign quirk in `min`/`max`). See
-  [Known failures that are not port bugs](#known-failures-that-are-not-port-bugs).
+  [platform differences](Amiga-port-test-status#platform-differences-wont-fix).
 
-#### Basics suite over serial — how the flakiness was found and fixed (2026-06-20)
+</details>
+
+#### Basics suite over serial (2026-06-20)
+
+`basics/` is clean on the Amiga — every test passes or correctly skips except the known `struct1` ABI diff. Reliable over serial since the reliability hardening above (exclude the heap-exhaustion `memoryerror.py`). This run is what surfaced the three failure modes that drove that hardening.
+
+<details><summary>How the flakiness was found and fixed (forensic account)</summary>
+
 
 > **Resolved.** The three failure modes below drove the *reliability
 > hardening* above (bulk-drained stdin, Ctrl-C clear, heap reclaim) and the
@@ -499,7 +418,7 @@ when run directly** — `bytearray_slice_assign`, `class_setname_hazard_rand`,
 `string_format2`. The remaining two are not real failures either:
 
 - `struct1.py` — the documented m68k `struct.calcsize` ABI diff (`102` vs
-  `104`); see [Known failures that are not port bugs](#known-failures-that-are-not-port-bugs).
+  `104`); see [platform differences](Amiga-port-test-status#platform-differences-wont-fix).
 - `memoryview_itemsize.py` — legitimately prints `SKIP` (feature probe), which
   run-tests only flagged because the stale local `.exp` held different output.
 
@@ -512,7 +431,14 @@ coverage. The 797 stray untracked `.py.exp` files that caused mode 3 were
 removed; only shipped, git-tracked `.exp` remain, so a serial run diffs
 against CPython again (they regenerate if you re-run the on-device runner).
 
+</details>
+
 #### extmod suite over serial (2026-06-20)
+
+The full `extmod/` suite runs in one clean session: ~83 effective passes, 115 skips (absent subsystems), and only the documented gaps (3 ssl, 2 select, `vfs_userfs`, `platform_basic`) plus the environmental `socket_tcp_basic`. A pre-hardening summary listed 17 "failures"; 9 were transport artifacts since fixed.
+
+<details><summary>The 17-failure triage (pre-hardening)</summary>
+
 
 The full `extmod/` suite (206 tests) ran over serial in **one clean session
 — no cascade** (nothing in `extmod/` exhausts the heap the way
@@ -547,6 +473,8 @@ effective passes with only the seven known gaps (plus the environmental
 socket test) — unchanged from the documented baseline. (Historical lesson,
 now mostly moot: a *pre-hardening* serial summary was a list of suspects, not
 failures. Post-hardening it's trustworthy, bar the heap-exhaustion tests.)
+
+</details>
 
 ### On-device test runner: `tools/amiga-runtests.py`
 
@@ -604,7 +532,7 @@ reasons, matching the equivalent feature-check skips in `run-tests.py`:
 - `native_*` / `viper_*` — the emitter is complete (Phase 12 + the
   viper long-shift fix); these run, not skipped. The only remaining
   `viper_ptr16/ptr32` boundary failures are big-endian byte-order
-  differences, listed in the platform-differences table above.
+  differences, listed in the [scoreboard's platform-differences table](Amiga-port-test-status#platform-differences-wont-fix).
 - `cmd_*` / `repl_*` — need `# cmdline:` directives, regex `.exp`
   matching, and PTY interaction; only `tests/run-tests.py` can drive
   those.
@@ -893,42 +821,16 @@ representation), assignments accept `str` / `bytes` / `None`
 
 ### Amiga-specific smoke test sweep (June 2026)
 
-After the Phase 39 extmod opt-ins shipped, the port had targeted
-smoke tests for the phase-numbered surfaces (intuition / asl / icon /
-catalog / rexx / platform / os-extensions / hashlib / deflate /
-btree / wallclock time) but most of the older Amiga-specific surface
-had no port-local test. A sweep filled the gap, adding 17 smoke
-tests in `tests/ports/amiga/` that cover the foundational ports of
-the port:
+After the Phase 39 opt-ins shipped, a sweep added 17 smoke tests in
+`tests/ports/amiga/` covering the foundational port surfaces the
+phase-numbered tests didn't already reach (library proxy, memory
+primitives, introspection, signals, execute, Workbench, history, monotonic
+time, env vars, VFS, stdio, json, socket, ssl, urequests, floatconv, and a
+native-emitter regression). All pass under vamos on `standard`; the ones
+whose live surface only exercises on Amiberry accept either the stub or the
+live path. The full per-test matrix is on the
+[scoreboard](Amiga-port-test-status#port-local-smoke-tests-testsportsamiga).
 
-| Test file                              | Surface |
-|----------------------------------------|---------|
-| `test_library_proxy_smoke.py`          | `amiga.Library` + `.fd`-driven trampoline (`_amiga.lib_open` / `lib_call` / `lib_close`) |
-| `test_mem_smoke.py`                    | `_amiga.alloc_vec` / `free_vec`, `peek_b/w/l/bytes`, `poke_b/w/l/bytes`, big-endian byte order, `MEMF_*` constants |
-| `test_amiga_introspection_smoke.py`    | `_amiga.os_version` / `heap_info` / `exists` / `volumes` / `assigns` / `disk_info` / `match` / `imatch` |
-| `test_signal_smoke.py`                 | `_amiga.signal` / `wait_signal` + `SIGBREAKF_CTRL_*` constants |
-| `test_amiga_execute_smoke.py`          | `_amiga.execute` (dos.library `SystemTagList()` wrap) |
-| `test_workbench_smoke.py`              | `_amiga.launched_from_workbench` / `wb_selected_files` / `tooltype` |
-| `test_history_smoke.py`                | REPL history ring buffer (`_amiga.readline_history` / `readline_push_history`) |
-| `test_time_monotonic_smoke.py`         | `time.ticks_ms` / `ticks_us` / `ticks_cpu` / `ticks_add` / `ticks_diff` / `sleep_ms` / `sleep_us` |
-| `test_os_envvar_smoke.py`              | `os.getenv` / `putenv` / `unsetenv` ↔ AmigaDOS `ENV:` + `os.chmod` round-trip via `getprotect` |
-| `test_vfs_smoke.py`                    | `VfsAmiga` file I/O: open r/w/a / b+text, write / read / readline / readlines, seek / tell, ilistdir, stat, rename, mkdir / rmdir / remove, chdir / getcwd, error paths |
-| `test_stdio_smoke.py`                  | `sys.stdin` / `stdout` / `stderr` -- POSIX fd numbers, write direction guards, TextIOWrapper method set |
-| `test_json_smoke.py`                   | Port-local `modjson` -- primitives, composites, whitespace tolerance, string escapes, error paths, `dumps`/`loads` round-trip |
-| `test_socket_smoke.py`                 | `socket` module surface (constants pinned to AmigaOS bsdsocket numbering, OSError when bsdsocket not present) |
-| `test_ssl_smoke.py`                    | `ssl.SSLContext` surface (constants pinned to CPython values, OSError when AmiSSL not present) |
-| `test_urequests_smoke.py`              | Frozen `urequests` -- `_parse_url`, `_quote`, `_urlencode`, verb surface, `Response` class shape |
-| `test_floatconv_smoke.py`              | `ports/amiga/floatconv.c` libgcc / libm wraps (`__floatunsidf` / `__floatdidf` / `__wrap_pow` / `__wrap_tgamma` / `__fixdfsi` / NaN comparison) |
-| `test_native_emitter_smoke.py`         | Regression test for the MOVEQ encoding fix (see below) |
-
-All 17 pass under vamos on the `standard` variant. The
-`test_workbench_smoke.py` / `test_socket_smoke.py` /
-`test_ssl_smoke.py` / `test_amiga_execute_smoke.py` files document
-which assertions only fully exercise on Amiberry / real hardware
-(Workbench launch state, live bsdsocket I/O, live AmiSSL handshakes,
-live SystemTagList command execution) and the test structure accepts
-either the vamos-stub or live-success path so the same file is
-portable to the Amiberry rig.
 
 **Real bug found during the sweep.** While drafting
 `test_native_emitter_smoke.py`, every `@micropython.native` binary

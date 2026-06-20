@@ -470,8 +470,8 @@ classes they want to use alongside the bundled ones.
 For the full enumerated list of currently-failing tests (35 entries
 grouped by cause — Phase-12 NLR/viper gaps, AmiSSL subset, vamos
 socket/select/clock gaps, port-config one-offs), see the
-[Amiga port testing](Amiga-port-testing#known-failures-pending-port-work-todo)
-wiki page's *Known failures pending port work* table. Captured
+[Amiga port test status](Amiga-port-test-status#remaining-real-hardware-failures)
+scoreboard's *Remaining real-hardware failures* table. Captured
 2026-06-13 against commit `98a3a6e4c`.
 
 ### Fixed during the smoke test sweep
