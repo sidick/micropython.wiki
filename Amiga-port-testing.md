@@ -407,6 +407,51 @@ are regressions: the pre-fix binary truncated every double to single
   (a nan/inf sign quirk in `min`/`max`). See
   [Known failures that are not port bugs](#known-failures-that-are-not-port-bugs).
 
+#### Basics suite over serial — a cautionary tale (2026-06-20)
+
+Running the full `basics/` suite (~440 tests) over serial is the textbook
+case of why **bulk-over-serial is unreliable** — three independent failure
+modes stacked up, and the raw `run-tests.py` summary was almost entirely
+misleading:
+
+1. **Cascade.** `basics/memoryerror.py` deliberately exhausts the heap; on
+   the Amiga that desyncs the raw-REPL shell, so the next several tests came
+   back `raw REPL failed` (`b''`) and run-tests gave up with *"Too many raw
+   REPL failures, aborting"* — **the run aborted ~⅔ of the way through**
+   (326 of ~440 "performed"), leaving the whole `memoryview1`…`with1` tail
+   un-run.
+2. **Flakiness.** Re-running the tail (with `memoryerror` excluded) the
+   raw-paste protocol failed *different* tests each time —
+   `bytearray_slice_assign` / `generator_throw` failed once then passed,
+   while `set_remove` / `string_format2` newly "failed". Timing, not bugs.
+3. **Stray local `.exp`.** Many `basics/*.py.exp` files left over from the
+   on-device runner (`amiga-gen-exp.py`, below) are **untracked** — so
+   run-tests diffed Amiga output against *old Amiga captures* instead of
+   CPython, turning any nondeterminism into a spurious FAIL.
+
+The honest result only emerged by **verifying every test that ever failed
+directly** against the authoritative reference (host CPython for
+CPython-diff tests, the *shipped* `.exp` for the two MicroPython-specific
+ones). Of the 12 distinct "failures" seen across the serial runs, **10 pass
+when run directly** — `bytearray_slice_assign`, `class_setname_hazard_rand`,
+`dict_del`, `generator_throw`, `memoryerror`, `memoryview_gc`,
+`memoryview_slice_assign`, `memoryview_slice_size`, `set_remove`,
+`string_format2`. The remaining two are not real failures either:
+
+- `struct1.py` — the documented m68k `struct.calcsize` ABI diff (`102` vs
+  `104`); see [Known failures that are not port bugs](#known-failures-that-are-not-port-bugs).
+- `memoryview_itemsize.py` — legitimately prints `SKIP` (feature probe), which
+  run-tests only flagged because the stale local `.exp` held different output.
+
+**Bottom line: `basics/` is effectively clean on the Amiga — every test
+passes (or correctly skips) except the one known `struct1` ABI difference.**
+But do **not** trust a serial bulk run for this: use vamos (above) or the
+on-device runner (below) for authoritative `basics/` coverage, and reserve
+the serial `-t` path for the handful of tests that genuinely need real
+Kickstart. (When chasing a serial failure, also `git status tests/basics`
+first — an untracked `.py.exp` means you're diffing against a stale capture,
+not CPython.)
+
 ### On-device test runner: `tools/amiga-runtests.py`
 
 The on-device runner walks a single test directory, runs each `.py` test
