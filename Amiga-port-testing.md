@@ -199,9 +199,12 @@ Apple-Silicon host at least). With the FPU **disabled**, the AmigaOS
 advances, and **`time_res` PASSES**. `time_time_ns()` (integer path) was
 always fine.
 
-The likely mechanism: when an FPU is present AmigaOS installs an FPU-using
-`mathieeedoubbas` at boot, and under Amiberry that path rounds to single
-regardless of the FPU mode (smells like the FPCR rounding-precision field
+The mechanism: the `mathieeedoubbas.library` in `LIBS:` is a single
+on-disk binary that auto-selects its software vs direct-FPU math path at
+runtime based on FPU presence (the *same* library binary either way -- the
+MicroPython binary is unchanged). With an FPU present it takes the
+direct-FPU path, and under Amiberry that path rounds to single regardless
+of the FPU emulation mode (smells like the FPCR rounding-precision field
 being honoured as single) -- an Amiberry/AmigaOS-on-macOS matter, not the
 port. The port needs **no change**; for float-accurate testing of the
 soft-float `standard` variant (which targets no-FPU machines anyway), use a
