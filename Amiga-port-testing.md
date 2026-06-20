@@ -335,8 +335,8 @@ cd tests
 Platform auto-detects as `amiga`. `--wait` polls for the console so
 run-tests is the sole connection.
 
-Three port changes made this work (pyboard soft-resets with Ctrl-D
-before every test, which the port previously treated as "exit to shell"):
+Port changes that made this work (pyboard soft-resets with Ctrl-D before
+every test, which the port previously treated as "exit to shell"):
 
 - `main.c` factors the runtime into `amiga_runtime_init/deinit` and wraps
   the REPL in a **soft-reset loop**: Ctrl-D / SystemExit in the *raw*
@@ -349,25 +349,57 @@ before every test, which the port previously treated as "exit to shell"):
   the main thread and SIGABRTs the emulator on macOS, so a long sweep of
   per-reset closes used to crash it.
 
+**Reliability hardening (2026-06-20)** — these turned the serial path from
+"flaky, per-test only" into a dependable bulk runner. Before them a serial
+sweep dropped or interrupted random tests every run; after them the
+previously-flaky validation set went 5/15 → 14/15 and bulk `basics/`/
+`extmod/` runs are stable (see the suite sections below):
+
+- `mphalport.c` **bulk-drains stdin** (`amiga_rx_refill`, 1 KiB buffer)
+  instead of byte-at-a-time `FGetC`. `FGetC` was a DOS round-trip per char,
+  too slow to drain the serial RX during a burst, so the flow-control-less
+  link overran the emulated UART and silently dropped bytes — garbling the
+  test source pyboard streams in (a *different* test failed each run). The
+  reliable pacing floor dropped from ~5 ms/byte to ~1 ms.
+- `main.c` **clears `SIGBREAKF_CTRL_C` at each soft reset**. pyboard
+  interrupts with a Ctrl-C before every test; the AUX console latched it as
+  the task break signal even in raw mode, and the VM hook fired it partway
+  into the *next* test — a spurious `KeyboardInterrupt` that hit long /
+  high-output tests. Clearing it per reset fixed all of those.
+- `main.c` **reclaims the auto-grown GC heap on soft reset** and reserves a
+  RAM floor for AmigaOS (256 KiB, `MICROPYHEAPRESERVE`). The split heap used
+  to leak its grown chunks across resets (freed only at quit), so a
+  heap-heavy test starved later tests; and it grew until ~64 bytes of system
+  RAM remained, starving OS serial I/O. Now RAM returns to baseline each
+  reset and a floor stays free.
+
 Practical limits:
 
-- **Pacing: leave the bridge at its default 5 ms/byte.** The link has no
-  flow control; `--delay 0.002` is fine for the helper's own paste-mode
-  `exec()` but corrupts pyboard's raw-paste protocol (read_until timeouts,
-  run-tests hangs minutes before the first test).
-- **Per-test / small batches only.** A full-suite sweep over serial is
-  impractical — run-tests ships every test body + import prologue over the
-  link (~1 hr for `basics/`) — and a single destabilising test (e.g.
-  `memoryerror.py` exhausting the heap) desyncs the shell and cascades into
-  false failures. For bulk, use vamos (above) or the on-device runner
-  (below); the serial path is for verifying the handful of tests that need
-  real Kickstart.
+- **Pacing: 2 ms/byte default is reliable** (`AMIGA_SERIAL_DELAY` / `--delay`).
+  Verified 20/20 source-integrity at 1–3 ms; don't go below ~1 ms (overrun
+  cliff ~0.5 ms). The old 5 ms default and the "don't pass --delay 0.002"
+  warning predate the bulk-drain fix and no longer apply.
+- **Bulk runs are now usable.** A full `basics/` or `extmod/` sweep runs
+  cleanly over serial (it does still ship every test body over the link, so
+  it's slower than vamos — minutes, and run-tests' block-buffered stdout
+  means no live progress; redirect to a file and `tail`). vamos / the
+  on-device runner remain the faster authoritative bulk path.
+- **Exclude heap-exhaustion tests** (`basics/memoryerror.py`,
+  `extmod/deflate_compress_memory_error.py`). They deliberately fill all
+  RAM, which is too slow over the remote link — pyboard reports `timeout
+  waiting for first EOF` — and they used to cascade. Run those on-device /
+  under vamos.
 - **One run-tests session per boot.** The AUX console doesn't survive a
   host disconnect, so reset the emulator (`reset_emulation`, hard) before
   each session; `--wait` then handles boot timing.
+- **`git status tests/<dir>` before trusting a failure.** A stray untracked
+  `.py.exp` makes run-tests diff against an old on-device capture, not
+  CPython. (The ~800 stray files from earlier on-device runs were removed.)
 
 The bridge is also a standalone REPL driver: `amiga_serial.py -c "code"`,
-`-f file.py`, `--shell "cmd"`, or no args for the banner.
+`-f file.py`, `--shell "cmd"`, or no args for the banner. The REPL launch
+command is overridable via `AMIGA_SERIAL_MP` (e.g.
+`AMIGA_SERIAL_MP="micropython -X maxheap=8M"`).
 
 #### Float suite over serial — FPCR fix verification (2026-06-20)
 
@@ -389,16 +421,13 @@ are regressions: the pre-fix binary truncated every double to single
 
 - **11 skipped** — all `*_intbig` / `*_endian`; features the port doesn't
   build, expected.
-- **5 of the 9 "failures" are harness timeouts, not real.** Soft-float
-  arithmetic over the paced (5 ms/byte, no-flow-control) serial link is slow
-  enough that `run-tests.py` hit its per-test timeout and Ctrl-C'd a still-
-  running test (`KeyboardInterrupt: CRASH` in the captured `.out`). Re-run
-  directly against the binary with a generous timeout, **all five pass**:
-  `math_domain`, `float_divmod`, `cmath_fun`, `float_struct_e`,
-  `string_format_modulo2`. These pass under vamos and on-device too — the
-  timeout is a property of the serial transport, not the port. (To get them
-  green in a serial sweep, raise the run-tests timeout or run them via the
-  on-device runner below.)
+- **5 of the 9 "failures" were not real — now fixed.** They showed
+  `KeyboardInterrupt: CRASH` in the captured `.out`; this looked like a
+  timeout but was the lingering-Ctrl-C bug (a stale break from pyboard's
+  per-test interrupt firing partway into the next test), since fixed by the
+  Ctrl-C clear in the reliability hardening above. They passed when re-run
+  directly even then, and pass over serial now: `math_domain`,
+  `float_divmod`, `cmath_fun`, `float_struct_e`, `string_format_modulo2`.
 - **4 genuine failures — the pre-existing bebbo soft-float / dtoa tax**
   (present under vamos too, not caused by the fix): `float_format_accuracy`
   (~72 % exact-repr round-trip, `max_err≈4.1e-16` ≈ 2 ulp),
@@ -407,11 +436,18 @@ are regressions: the pre-fix binary truncated every double to single
   (a nan/inf sign quirk in `min`/`max`). See
   [Known failures that are not port bugs](#known-failures-that-are-not-port-bugs).
 
-#### Basics suite over serial — a cautionary tale (2026-06-20)
+#### Basics suite over serial — how the flakiness was found and fixed (2026-06-20)
 
-Running the full `basics/` suite (~440 tests) over serial is the textbook
-case of why **bulk-over-serial is unreliable** — three independent failure
-modes stacked up, and the raw `run-tests.py` summary was almost entirely
+> **Resolved.** The three failure modes below drove the *reliability
+> hardening* above (bulk-drained stdin, Ctrl-C clear, heap reclaim) and the
+> removal of the stray `.exp` files. With those in place a `basics/` serial
+> sweep is now reliable — every test passes or correctly skips except the
+> one known `struct1` ABI diff. The forensic account is kept because it's how
+> that conclusion was reached.
+
+Running the full `basics/` suite (~440 tests) over serial *originally* showed
+why bulk-over-serial *was* unreliable — three independent failure modes
+stacked up, and the raw `run-tests.py` summary was almost entirely
 misleading:
 
 1. **Cascade.** `basics/memoryerror.py` deliberately exhausts the heap; on
@@ -443,17 +479,14 @@ when run directly** — `bytearray_slice_assign`, `class_setname_hazard_rand`,
 - `memoryview_itemsize.py` — legitimately prints `SKIP` (feature probe), which
   run-tests only flagged because the stale local `.exp` held different output.
 
-**Bottom line: `basics/` is effectively clean on the Amiga — every test
-passes (or correctly skips) except the one known `struct1` ABI difference.**
-But do **not** trust a serial bulk run for this: use vamos (above) or the
-on-device runner (below) for authoritative `basics/` coverage, and reserve
-the serial `-t` path for the handful of tests that genuinely need real
-Kickstart. (When chasing a serial failure, also `git status tests/basics`
-first — an untracked `.py.exp` means you're diffing against a stale capture,
-not CPython.) *Those stray `.py.exp` files were since removed (797 of them
-across `tests/`); only the shipped, git-tracked ones remain, so a serial run
-now diffs against CPython again. They will regenerate if you re-run the
-on-device runner below.*
+**Bottom line: `basics/` is clean on the Amiga — every test passes (or
+correctly skips) except the one known `struct1` ABI difference.** Since the
+reliability hardening this now holds *over serial too* (exclude the
+heap-exhaustion `memoryerror.py`, which is too slow remotely). vamos and the
+on-device runner remain the faster authoritative path for routine bulk
+coverage. The 797 stray untracked `.py.exp` files that caused mode 3 were
+removed; only shipped, git-tracked `.exp` remain, so a serial run diffs
+against CPython again (they regenerate if you re-run the on-device runner).
 
 #### extmod suite over serial (2026-06-20)
 
@@ -464,15 +497,18 @@ skipped, 17 failed.** The 115 skips are absent subsystems (asyncio,
 `machine_*`, `vfs_fat`/`vfs_lfs`, `tls_*`, `cryptolib_*`, little-endian
 `uctypes_*`, websocket) — expected for this port.
 
-But the serial flakiness is just as real here as for `basics/`: verifying
-the 17 failures (the surprising ones re-run under vamos, the rest already
-triaged on Amiberry) splits them three ways —
+> **Resolved.** This run predates the reliability hardening; the "transport
+> artifacts" below now pass over serial too. The lasting result is the real
+> failure set: 7 known gaps + 1 environmental. Verifying the 17 failures
+> split them three ways —
 
-- **9 were transport artifacts — they pass under vamos:** `deflate_compress`,
-  `deflate_compress_memory_error`, `framebuf_ellipse`, `framebuf_polygon`,
-  `framebuf8`, `random_extra`, `random_extra_float`, `time_mktime`,
-  `vfs_basic`. (`deflate_compress` even desynced the serial shell when re-run
-  directly, yet passes cleanly under vamos — pure serial fragility.)
+- **9 were transport artifacts — now fixed** (they passed under vamos at the
+  time and pass over serial since the bulk-stdin / Ctrl-C / heap-reclaim
+  fixes): `deflate_compress`, `deflate_compress_memory_error`,
+  `framebuf_ellipse`, `framebuf_polygon`, `framebuf8`, `random_extra`,
+  `random_extra_float`, `time_mktime`, `vfs_basic`. (Caveat:
+  `deflate_compress_memory_error` is a heap-exhaustion test — still too slow
+  to run over serial; run it on-device / under vamos.)
 - **1 is environmental, not a port bug:** `socket_tcp_basic` needs a routable
   TCP path from the Amiga to the host test server, which neither the serial
   bridge nor vamos provides.
@@ -481,11 +517,12 @@ triaged on Amiberry) splits them three ways —
   `ssl_keycert` (AmiSSL API gaps), `vfs_userfs`, and `platform_basic`
   (platform-identity diff).
 
-**So over half the reported serial failures (9 of 17) were noise.** The real
-`extmod/` picture is ~83 effective passes with only the seven known gaps
-(plus the environmental socket test) — unchanged from the documented
-baseline. As with `basics/`: treat a serial bulk summary as a list of
-*suspects*, not failures, and confirm each under vamos or directly.
+**Over half the reported serial failures (9 of 17) were transport noise that
+the hardening has since removed.** The real `extmod/` picture is ~83
+effective passes with only the seven known gaps (plus the environmental
+socket test) — unchanged from the documented baseline. (Historical lesson,
+now mostly moot: a *pre-hardening* serial summary was a list of suspects, not
+failures. Post-hardening it's trustworthy, bar the heap-exhaustion tests.)
 
 ### On-device test runner: `tools/amiga-runtests.py`
 
