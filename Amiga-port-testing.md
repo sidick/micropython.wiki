@@ -175,13 +175,27 @@ gaps:
 | `extmod/ssl_basic.py`            | FAIL | FAIL | genuine: AmiSSL API gap |
 | `extmod/ssl_ioctl.py`            | FAIL | FAIL | genuine: AmiSSL API gap |
 | `extmod/ssl_keycert.py`          | FAIL | FAIL | genuine: AmiSSL API gap |
-| `import/import_file.py`          | FAIL | FAIL | path/`__file__` resolution (not just vamos rewriting) |
+| `import/import_file.py`          | FAIL | FAIL→**fixed** | absolute `__file__`; **fixed** by the sys.path[0] change below (vamos + on-device now pass; `-t` still ImportError, a harness limit) |
 
-So **7 of the 13** vamos failures are emulator artifacts, not port bugs.
-The real-hardware failure set is now: 4 platform-diffs + 20 Phase-12
-native/viper + `select_poll_basic` + `time_res` + 3 AmiSSL
+So **7 of the 13** vamos failures are emulator artifacts, not port bugs,
+and `import_file.py` was then fixed outright (see below). The real-hardware
+failure set is now: 4 platform-diffs + 20 Phase-12 native/viper +
+`select_poll_basic` + `time_res` + 3 AmiSSL
 (`ssl_basic`/`ssl_ioctl`/`ssl_keycert`) + `vfs_userfs` + `platform_basic`
-+ `import_file` + `stress/bytecode_limit`.
++ `stress/bytecode_limit`.
+
+**`import_file.py` fix (2026-06-20).** Triage showed two layers: (1) over
+`run-tests.py -t`, `ImportError` because the board harness ships no sibling
+modules — inherent, not a port bug; (2) when the sibling *is* reachable, the
+import worked but `import1b.__file__` came back absolute
+(`Python:tests/import/import1b.py`) vs the expected relative `import1b.py`.
+Layer (2) was a real port deviation: for a basename script `main.c` set
+`sys.path[0]` to the absolute cwd (`NameFromLock`) instead of `""`. Setting
+it to `""` (the MicroPython convention, resolved relative to cwd by
+VfsAmiga) matches CPython/unix; `import_file.py` now passes under vamos and
+the on-device runner, all 30 `import/` tests pass, sibling imports still
+work. Committed `ports/amiga: Keep sys.path[0] relative for a basename
+script.`
 
 ### Known failures that are not port bugs
 
@@ -203,9 +217,10 @@ Originally captured 2026-06-13 against commit `98a3a6e4c` (`standard`
 under vamos); **updated 2026-06-20 with real-Amiberry verification** of
 the socket / select / time / ssl bucket. After verification the genuine
 real-hardware gaps are: 6 native, 14 viper, 3 ssl, 1 select, 1 time
-(`time_res`), 1 import, 1 vfs, 1 platform = **27 entries** (the 3 socket
-tests, 2 sslcontext tests, and 2 time tests turned out to be vamos-only
-artifacts that pass on Amiberry).
+(`time_res`), 1 vfs, 1 platform = **26 entries** (the 3 socket tests, 2
+sslcontext tests, and 2 time tests turned out to be vamos-only artifacts
+that pass on Amiberry; `import_file.py` was fixed — see the snapshot
+section above).
 
 | Test(s) | Cause | TODO |
 |---------|-------|------|
@@ -215,7 +230,7 @@ artifacts that pass on Amiberry).
 | ~~`extmod/socket_tcp_basic.py`, `socket_badconstructor.py`, `socket_fileno.py`~~ | vamos's `bsdsocket.library` stub is incomplete. | **Resolved 2026-06-20: all three PASS on Amiberry** against a real `bsdsocket.library`. vamos-only failures; no port work needed. |
 | `extmod/select_poll_basic.py` | The port doesn't expose `select()` / `poll()` over bsdsocket. | **Confirmed 2026-06-20: still FAILS on Amiberry** → genuine gap (not just a vamos limitation). Real TODO if select/poll support is wanted. |
 | `extmod/time_res.py` | Clock *resolution* assertion. | **2026-06-20 on Amiberry: `time_ms_us.py` and `time_time_ns.py` now PASS** (they only failed on vamos's ~10 ms clock quantum); `time_res.py` still FAILS → the port's `mp_hal_ticks_us` resolution (from `timer.device GetSysTime` in `amiga_timer.c`) is the genuine gap. |
-| `import/import_file.py` | **Triaged 2026-06-20 — two independent layers, neither a port bug.** (1) Over `run-tests.py -t` it raises `ImportError: no module named 'import1b'`: in `emit=bytecode` mode the test source is sent *plain*, and run-tests' `-t` harness ships no sibling modules to the target, so `import import1b` isn't on `sys.path` (cwd is the AmigaShell's, not `tests/import/`). Generic board limitation — identical on any serial board without `import1b.py` pre-copied. (2) Run on-device with cwd = `tests/import/` so the sibling resolves, the import *succeeds* but `import1b.__file__` is the absolute AmigaOS path `Python:tests/import/import1b.py`, not the relative `import1b.py` the `.exp` expects — AmigaOS cwd is volume-rooted, so joining `sys.path` entry `""` yields an absolute path. A platform difference like `struct1.py`. | Optional: have `vfs_amiga.c` / the import path-join keep `__file__` relative when the `sys.path` entry is `""` (match CPython/unix), if exact `.exp` parity is wanted. Otherwise document as a platform difference and leave the `-t` ImportError as an inherent harness limit. |
+| `import/import_file.py` | **FIXED 2026-06-20** (vamos + on-device). The absolute-`__file__` half is resolved: `main.c` now leaves `sys.path[0]` as `""` for a basename script instead of the absolute `NameFromLock` cwd, so `import1b.__file__` is the relative `import1b.py` matching CPython/unix. All 30 `import/` tests pass under vamos. | Over `run-tests.py -t` the test still raises `ImportError` — the board harness ships no sibling modules (test source sent plain in `emit=bytecode`), so `import import1b` isn't on the target's `sys.path`. Generic board limitation, not a port bug; nothing further to do unless `-t` gains sibling-shipping. |
 | `extmod/vfs_userfs.py` | The test mounts a Python-defined VFS at `/`, which collides with the port's built-in `VfsAmiga` already mounted at `/` by `main.c`. | Either skip this test for the Amiga port, or rework `vfs_amiga.c` to permit a runtime unmount of the default root so userfs can take over. The first is the pragmatic answer. |
 | `extmod/platform_basic.py` | Port reports `sys.platform = "amiga"`; the test's expected-platforms list doesn't include it. | Decide whether to upstream "amiga" into `extmod/modplatform.c` (preferred), or carry a downstream `.py.exp` override (`tests/extmod/platform_basic.py.exp.amiga` or similar). |
 
