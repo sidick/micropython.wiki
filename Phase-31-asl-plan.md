@@ -1,13 +1,11 @@
-# Phase 31 — ASL file requester step plan
+# Phase 31 — ASL file requester
 
-Companion to the Phase 31 design block in
-[Amiga port design](Amiga-port-design).
-That section answers *what* and *why*; this file is the *step-by-step
-ship plan* — how to chunk the work into landable PRs.
+> Part of the [Amiga port design log](Amiga-port-design#phase-status).
 
-Phase 31 lands a small C module that wraps `asl.library`'s
-`AslRequest(ASL_FileRequest, ...)` — the native AmigaOS file
-chooser dialog, modal and aware of every mounted volume / assign:
+`amiga.asl` C sub-module wrapping `asl.library`'s
+`AslRequest(ASL_FileRequest, ...)`. Native Amiga file chooser
+dialog usable from both CLI and Workbench launches — modal and
+aware of every mounted volume / assign:
 
 ```python
 from amiga import asl
@@ -38,7 +36,63 @@ The module is shared across all three variants — `asl.library`
 ships with AmigaOS 2.0+ (v36), no external SDK, and the size cost
 is small (~2 KB text).
 
-## Phasing overview
+## Design and rationale
+
+### Scope
+
+- `file_request(...)` keyword args:
+  `title`, `initial_drawer`, `initial_file`, `pattern`,
+  `save=False`, `multi=False`, `drawers_only=False`
+- Returns `str` for single-pick, `list[str]` for `multi=True`,
+  `None` for user-cancelled
+- Paths joined via `dos.library AddPart()` so volume separators
+  come out right on AmigaOS
+- Latin-1 codec for filenames
+
+### Out of scope
+
+- Font / screen / draw mode / palette requesters — file is the only
+  one with clear practical use from a scripted REPL
+- Custom hooks / per-entry filter callbacks — `pattern` is enough
+
+### Dependencies
+
+- `asl.library` opened lazily on first call (cached base)
+- Same C-or-[Phase 17](Phase-17-library-access) trade-off as
+  [Phase 30](Phase-30-intuition-plan)
+
+### Status — done
+
+One entry point, behaviour driven entirely by kwargs:
+
+| Kwargs                                                | Returns      |
+|-------------------------------------------------------|--------------|
+| `(title, initial_drawer, initial_file, pattern)`      | `str` — full path of the picked file |
+| `save=True`                                           | `str` — full path (editable filename gadget) |
+| `drawers_only=True`                                   | `str` — drawer path (no file component) |
+| `multi=True`                                          | `list[str]` — one full path per shift-clicked file |
+| user clicked Cancel                                   | `None`       |
+| `multi=True` + `save=True`                            | `ValueError` |
+
+`asl.library` is famously stack-hungry: a default ~4 KB shell stack
+trips a CHK exception (`0x80000006`) on the post-pick code path
+even though the dialog renders fine. `file_request` runs the bare
+`AllocAslRequest` + `AslRequest` calls on a 32 KB scratch stack
+via `StackSwap` so callers don't have to remember `Stack 32768`
+at the shell prompt; the path-build and string allocation happen
+back on the original stack so the GC's stack-scan range stays
+correct.
+
+Path buffer is 1024 bytes (vs the 512 used by older `modamiga.c`
+surfaces) to comfortably accommodate long-name filesystems
+(SFS / PFS3 / FFS2).
+
+## Implementation / step plan
+
+This section is the *step-by-step ship plan* — how to chunk the
+work into landable PRs.
+
+### Phasing overview
 
 ```
 Step 1: single-pick file_request → Step 2: save / drawers_only / multi
@@ -57,13 +111,14 @@ is paperwork.
 
 ---
 
-## Step 1 — single-pick `file_request`
+### Step 1 — single-pick `file_request`
 
-### Deliverables
+#### Deliverables
 
 - `ports/amiga/modasl.c` — new C source.
 - Lazy `AslBase = OpenLibrary("asl.library", 36)` cached in a
-  static; opened on first call. Same lifecycle pattern as Phase 30:
+  static; opened on first call. Same lifecycle pattern as
+  [Phase 30](Phase-30-intuition-plan):
   no explicit close (the library is system-wide; AmigaOS reaps it
   on process exit). Wire `amiga_asl_close()` into main.c shutdown
   for symmetry — cheap.
@@ -94,7 +149,7 @@ is paperwork.
   - On FALSE: return `mp_const_none`.
   - Always `FreeAslRequest(req)` in a clean-up path.
 
-### Kwargs supported in Step 1
+#### Kwargs supported in Step 1
 
 | Kwarg | Tag | Type | Default |
 |---|---|---|---|
@@ -106,14 +161,14 @@ is paperwork.
 `pattern` implies `ASLFR_DoPatterns=TRUE`. Empty `pattern` leaves
 the filter off entirely.
 
-### Why `AllocAslRequestTags` rather than the legacy varargs form
+#### Why `AllocAslRequestTags` rather than the legacy varargs form
 
 `AllocAslRequest(type, ...)` walks varargs from `va_list`; same
-caller-frame issue we hit in Phase 30 with `EasyRequest`. The
-`Tags` variant takes an explicit `TagItem` array, which is what
-we'd construct anyway.
+caller-frame issue we hit in [Phase 30](Phase-30-intuition-plan) with
+`EasyRequest`. The `Tags` variant takes an explicit `TagItem`
+array, which is what we'd construct anyway.
 
-### Verification
+#### Verification
 
 Visual check under Amiberry from the interactive REPL:
 
@@ -127,7 +182,7 @@ None                     # if you clicked Cancel
 'Work:scripts/foo.py'    # only .py files visible in the list
 ```
 
-### Error handling
+#### Error handling
 
 | Failure | Behaviour |
 |---|---|
@@ -139,9 +194,9 @@ None                     # if you clicked Cancel
 
 ---
 
-## Step 2 — `save`, `drawers_only`, `multi`
+### Step 2 — `save`, `drawers_only`, `multi`
 
-### Deliverables
+#### Deliverables
 
 Same `modasl.c`, extended kwargs:
 
@@ -170,7 +225,7 @@ Validation:
 - `drawers_only=True` + `pattern="..."` → ignore `pattern`
   silently (matches ASL's own behaviour).
 
-### `amiga.py` alias
+#### `amiga.py` alias
 
 ```python
 import _asl as asl  # noqa: F401  (re-exported as amiga.asl)
@@ -178,9 +233,10 @@ import _asl as asl  # noqa: F401  (re-exported as amiga.asl)
 
 So `from amiga import asl` and `amiga.asl.file_request(...)` both
 work, matching the `_amiga` → `amiga`, `_intuition` → `amiga.intuition`
-convention from Phases 17 and 30.
+convention from [Phase 17](Phase-17-library-access) and
+[Phase 30](Phase-30-intuition-plan).
 
-### Verification
+#### Verification
 
 ```python
 >>> asl.file_request(title="Save as", save=True, initial_file="out.txt")
@@ -195,9 +251,9 @@ convention from Phases 17 and 30.
 
 ---
 
-## Step 3 — Docs + tests
+### Step 3 — Docs + tests
 
-### Deliverables
+#### Deliverables
 
 - `docs/amiga.md` Phase 31 status → ✅; the section gains a "Status
   — done" block summarising the kwargs/return-type matrix.
@@ -212,7 +268,7 @@ convention from Phases 17 and 30.
   - On vamos the `OpenLibrary("asl.library", 36)` may succeed
     against vamos's stub or raise `OSError(ENOENT)` — accept either.
 
-### Variant gating
+#### Variant gating
 
 All three shipped variants include the module — `asl.library` is
 part of AmigaOS 2.0+ and there's no external SDK to fetch. Size
@@ -236,15 +292,16 @@ cost: ~2 KB text.
   scratch stack; path-building and `mp_obj_new_str` happen back on
   the original stack so MicroPython's GC stack-scan range
   (`gc_stack_top` in main.c) stays correct.
-- **Screen independence.** Same as Phase 30: ASL renders on the
-  default public screen, opening its own if none is available.
-  No Workbench dependency.
+- **Screen independence.** Same as [Phase 30](Phase-30-intuition-plan):
+  ASL renders on the default public screen, opening its own if none
+  is available. No Workbench dependency.
 - **Path joining via `AddPart`.** AmigaOS volumes use `:` as the
   separator (`Work:scripts/foo.py`), subdirs use `/`. Naive
   concatenation `drawer + "/" + file` breaks on drawer values
   like `"Work:"` (would yield `Work:/foo.py`). `AddPart` from
   `dos.library` handles every case correctly.
-- **Latin-1 codec for strings.** Same rationale as Phase 30
+- **Latin-1 codec for strings.** Same rationale as
+  [Phase 30](Phase-30-intuition-plan)
   (AmigaOS Topaz is CP1252-ish). Filenames with non-ASCII bytes
   pass through as-is.
 - **Pre-allocated 1024-byte path buffers.** Long-name filesystems
@@ -278,3 +335,18 @@ cost: ~2 KB text.
 - Returning extra metadata (file size, date) — ASL doesn't expose
   these; would require a separate `dos.library Examine` pass
   per file, which the caller can do already.
+
+---
+
+## Files
+
+```
+ports/amiga/modasl.c                    — C module (~280 LOC)
+ports/amiga/modules/amiga.py            — adds `import _asl as asl`
+ports/amiga/Makefile                    — modasl.c into SRC_C / SRC_QSTR
+tests/ports/amiga/test_asl_smoke.py     — vamos arg-shape smoke test
+docs/amiga.md                           — Phase 31 status → ✅
+docs/amiga-testing.md                   — ASL subsection under Amiberry runner
+```
+
+Variants: all three shipped variants. ~1.2–2 KB text cost per variant.

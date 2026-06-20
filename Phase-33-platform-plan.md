@@ -1,12 +1,10 @@
-# Phase 33 — `platform.amiga_info()` step plan
+# Phase 33 — `platform.amiga_info()`
 
-Companion to the Phase 33 design block in
-[Amiga port design](Amiga-port-design).
-That section answers *what* and *why*; this file is the
-*step-by-step ship plan* — how to chunk the work into landable PRs.
+> Part of the [Amiga port design log](Amiga-port-design#phase-status).
 
-Phase 33 ships six tiny C accessors on `amiga.*` and a frozen
-`platform.py` that wraps them with the CPython-shaped API:
+Frozen CPython-shaped `platform.py` module surfacing AmigaOS
+identity. Modeled on OoZe1911's port — anything written against
+their `platform` should run unchanged on ours:
 
 ```python
 >>> import platform
@@ -18,10 +16,65 @@ Phase 33 ships six tiny C accessors on `amiga.*` and a frozen
 'CPU: 68020 | FPU: 68881 | Chipset: AGA | Kickstart: 45.57 | Chip: 1856KB | Fast: 14336KB'
 ```
 
-Modelled on OoZe1911's port for surface compatibility — anything
-written against their `platform` should run unchanged on ours.
+Phase 33 ships six tiny C accessors on `amiga.*` and a frozen
+`platform.py` that wraps them with the CPython-shaped API.
 
-## Phasing overview
+## Design and rationale
+
+### Scope
+
+- Six new C accessors on the `amiga` module:
+  - `amiga.cpu()` → `str` (e.g. `"68020"`, `"68040"`)
+  - `amiga.fpu()` → `str` (e.g. `"none"`, `"68881"`, `"68040"`)
+  - `amiga.chipset()` → `str` (`"OCS"` / `"ECS"` / `"AGA"`)
+  - `amiga.kickstart()` → `str` (e.g. `"45.57"`)
+  - `amiga.chipmem()` → `int` (bytes available)
+  - `amiga.fastmem()` → `int` (bytes available)
+- Frozen `platform.py` wrapping the above with the CPython API
+  shape (`system()`, `machine()`, `processor()`, `version()`,
+  `release()`, `python_implementation()`, `python_version()`,
+  `platform()`, `node()`) plus the convenience `amiga_info()`.
+
+### Out of scope
+
+- Full CPython `platform` parity (`uname()`, `linux_distribution()`,
+  `mac_ver`, etc.) — beyond what's meaningful on AmigaOS.
+- Caching the strings; they're cheap to recompute and the input
+  state can change (memory free shifts continuously).
+- Reporting *installed* memory totals (separate from currently
+  free) — would need walking the memory list manually.
+- Per-CPU feature flags (MMU, cache state) — not user-facing
+  enough to be worth the surface.
+- Reporting graphics modes / monitor / RTG board details — out
+  of scope; that's an Intuition / `graphics.library` deeper dive
+  best left to a future phase.
+
+### Status — done
+
+| `amiga.*` accessor   | `platform.*` wrapper          | Returns |
+|----------------------|-------------------------------|---------|
+| `amiga.cpu()`        | `platform.machine` / `processor` | str — highest `AttnFlags` CPU bit (`"68000"` .. `"68060"`) |
+| `amiga.fpu()`        | `platform.fpu`                | str — `"none"` / `"68881"` / `"68882"` / `"68040"` |
+| `amiga.chipset()`    | `platform.chipset`            | str — `"OCS"` / `"ECS"` / `"AGA"` (lazy `graphics.library`) |
+| `amiga.kickstart()`  | `platform.release` (and `version` prefix) | str — `"VV.RR"` |
+| `amiga.chipmem()`    | `platform.chipmem`            | int — bytes currently free in Chip RAM |
+| `amiga.fastmem()`    | `platform.fastmem`            | int — bytes currently free in Fast RAM |
+
+Plus the CPython-standard `platform.system()` → `"AmigaOS"`,
+`node()` → `"Amiga"`, `python_implementation()` /
+`python_version()`, and the convenience
+`platform.platform()` ("AmigaOS-`<kick>`-`<cpu>`-MicroPython_`<pyver>`")
+and `platform.amiga_info()`
+("CPU: 68020 | FPU: 68881 | Chipset: AGA | Kickstart: 45.57 |
+Chip: 1856KB | Fast: 14336KB").
+
+Values reflect runtime AmigaOS state, not compile-time targeting:
+a `standard` (68020 / soft-float) binary running on a 68040
+reports `"68040"` / `"68040"` for `cpu()` / `fpu()`.
+
+## Implementation / step plan
+
+### Phasing overview
 
 ```
 Step 1: amiga.* CPU/FPU/chipset/kickstart/mem accessors
@@ -38,9 +91,9 @@ Each step is small (~80 LOC C, ~50 LOC Python frozen).
 
 ---
 
-## Step 1 — Six `amiga.*` accessors
+### Step 1 — Six `amiga.*` accessors
 
-### Deliverables
+#### Deliverables
 
 - `amiga.cpu()` → str. Reads `SysBase->AttnFlags`, picks the
   highest CPU bit set (`AFF_68060` > `AFF_68040` > `AFF_68030` >
@@ -60,7 +113,7 @@ Each step is small (~80 LOC C, ~50 LOC Python frozen).
   compatibility.
 - `amiga.fastmem()` → int. `AvailMem(MEMF_FAST)` — same caveat.
 
-### `graphics.library` lifecycle
+#### `graphics.library` lifecycle
 
 `amiga.chipset()` is the only one that needs a new library open.
 Lazy global pattern matches Phase 30 / 32:
@@ -82,7 +135,7 @@ static void amiga_gfx_ensure_open(void) {
 Closed in a new `amiga_gfx_close()` wired into `main.c`'s
 shutdown path (matches `amiga_asl_close` / `amiga_intuition_close`).
 
-### Verification
+#### Verification
 
 REPL on target:
 
@@ -100,9 +153,9 @@ just confirms the shape.
 
 ---
 
-## Step 2 — Frozen `platform.py` + docs/smoke
+### Step 2 — Frozen `platform.py` + docs/smoke
 
-### Deliverables
+#### Deliverables
 
 - `ports/amiga/modules/platform.py` — frozen module exposing:
   - `system()` → `"AmigaOS"`
@@ -123,7 +176,7 @@ just confirms the shape.
   full accessor / module-function matrix.
 - `docs/amiga-testing.md` short platform subsection.
 
-### Variant gating
+#### Variant gating
 
 All three shipped variants include the accessors + the frozen
 module — there's nothing per-variant to gate. Per-variant
@@ -131,7 +184,7 @@ text-segment growth: ~600 bytes.
 
 ---
 
-## Cross-cutting concerns
+### Cross-cutting concerns
 
 - **"Currently free" vs "total" memory.** OoZe1911's port reports
   `AvailMem(MEMF_*)` which is current free, not installed total.
@@ -149,16 +202,15 @@ text-segment growth: ~600 bytes.
   `graphics.library` lazily (cached for the process lifetime),
   but the chipset bits themselves are re-read every call.
 
----
+## Files
 
-## Out-of-scope items reaffirmed
+```
+ports/amiga/modamiga.c                     — six accessor functions
+ports/amiga/modules/platform.py            — frozen facade
+tests/ports/amiga/test_platform_smoke.py   — vamos smoke
+docs/amiga.md                              — Phase 33 → ✅, status block
+docs/amiga-testing.md                      — short platform subsection
+```
 
-- Full CPython `platform` parity (`uname()`, `linux_distribution`,
-  `mac_ver`, etc.) — not meaningful on AmigaOS.
-- Reporting *installed* memory totals (separate from currently
-  free) — would need walking the memory list manually.
-- Per-CPU feature flags (MMU, cache state) — not user-facing
-  enough to be worth the surface.
-- Reporting graphics modes / monitor / RTG board details — out
-  of scope; that's an Intuition / `graphics.library` deeper dive
-  best left to a future phase.
+Variants: all three. ~1.6 KB text per variant (six C accessors +
+the frozen module + the lazy graphics.library hook).

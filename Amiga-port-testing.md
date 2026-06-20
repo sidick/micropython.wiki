@@ -686,7 +686,8 @@ pipe` trace, with all four certs in the chain reporting
 attempts inside `s_client` (forcing classic `X25519` to skip the
 post-quantum MLKEM hybrid, disabling session tickets, forcing
 TLS 1.2) either reproduce the same close or get rejected outright
-at ClientHello. See `docs/phase28-ssl-plan.md` for the full
+at ClientHello. See [Phase 28 — TLS/SSL via AmiSSL v5](Phase-28-ssl-plan)
+and its [AmiSSL issue notes](Phase-28-amissl-issue) for the full
 diagnostic log.
 
 #### Upstream extmod/ssl* and tls* tests

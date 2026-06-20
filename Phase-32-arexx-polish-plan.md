@@ -1,13 +1,9 @@
-# Phase 32 — ARexx polish step plan
+# Phase 32 — ARexx polish
 
-Companion to the Phase 32 design block in
-[Amiga port design](Amiga-port-design). That
-section answers *what* and *why*; this file is the *step-by-step
-ship plan* — how to chunk the work into landable PRs.
+> Part of the [Amiga port design log](Amiga-port-design#phase-status).
 
-Phase 32 adds three things on top of the existing ARexx surface
-(`amiga.rexx_send`, `amiga.rexx_open` / `recv` / `reply` from
-Phase 18):
+Three additions to the existing ARexx surface (`amiga.rexx_send`,
+`amiga.rexx_open`/`recv`/`reply` from the Phase 18 ARexx surface):
 
 ```python
 import amiga
@@ -20,10 +16,11 @@ if amiga.rexx_exists("IBROWSE"):
 for port in amiga.rexx_list():
     print(port)
 
-# (3) Persistent client with a cached reply MsgPort.
+# (3) Persistent client -- caches the reply MsgPort across sends so a
+# tight loop doesn't pay CreateMsgPort/DeleteMsgPort per call.
 with amiga.RexxClient("DOPUS.1") as ib:
     ib.send("LISTER NEW")
-    rc, path = ib.send("LISTER QUERY 1 PATH", check=False)
+    rc, result = ib.send("LISTER QUERY 1 PATH", check=False)
 ```
 
 The first two are tiny wrappers around `FindPort` / `SysBase->PortList`
@@ -31,7 +28,69 @@ walking. The third amortises the `CreateMsgPort` / `DeleteMsgPort`
 cost across many sends — invisible for a single call, real when
 driving a host (`DOpus`, `IBrowse`, `YAM`, ...) in a tight loop.
 
-## Phasing overview
+## Design and rationale
+
+### Scope
+
+- `amiga.rexx_exists(name)` → `bool`. Thin wrapper around
+  `FindPort(name)` with `Forbid()` / `Permit()` braces.
+- `amiga.rexx_list()` → `list[str]`. Walks `SysBase->PortList`,
+  returning every public port's `ln_Name`.
+- `amiga.RexxClient(host)` class:
+  - Opens a reply `MsgPort` in `__init__`; reuses it across calls.
+  - `.send(command, check=True)` returns the same shape as
+    `amiga.rexx(host, command)`.
+  - `.close()` / `__exit__` / `__del__` tear down the reply port.
+  - Tracked in an at-exit cleanup chain so a forgotten close
+    doesn't leak the MsgPort on process exit.
+
+### Out of scope
+
+- Migrating the existing `amiga.rexx_*` surface into an
+  `amiga.rexx.*` sub-module — breaking change for callers and
+  the inbound server side (Phase 18) is already deeply embedded
+  in the module flat namespace
+- Reshaping the one-shot `amiga.rexx_send` / `amiga.rexx` helpers
+  to use the client class internally — the per-call MsgPort
+  cost is invisible for a single send; the polish is for tight
+  loops
+- Async send (fire-and-forget without waiting for reply) — easy
+  add later but not in scope for Phase 32
+- Bidirectional Port objects (a single object that's both a
+  server and a client) — separate phase if needed
+
+### Dependencies
+
+- `rexxsyslib.library` (already opened lazily by Phase 18
+  `amiga.rexx_send`)
+
+### Status — done
+
+Five new entry points alongside the Phase 18 ARexx surface:
+
+| Entry                                | Returns      |
+|--------------------------------------|--------------|
+| `amiga.rexx_exists(name)`            | `bool` (Forbid-fenced FindPort) |
+| `amiga.rexx_list()`                  | `list[str]` (Forbid-fenced walk of `SysBase->PortList`) |
+| `amiga.RexxClient(host)`             | persistent client; `.send(cmd, check=True)`, context manager, `__del__` cleanup |
+| `amiga.rexx_client_open` / `_close` / `_send` | low-level primitives that back the class |
+
+The class's reply `MsgPort` is registered in a 16-slot static
+chain at construction. `amiga_rexx_shutdown` (already wired into
+`main.c`'s cleanup path) walks the chain on process exit and
+`DeleteMsgPort`s anything still live, so a script that forgot
+`close()` doesn't leak the port. The send body was factored out
+of `amiga_rexx_send_fn` into `amiga_rexx_send_via_port` so the
+one-shot and persistent paths share the wire format / Ctrl+C
+latch / argstring handling.
+
+## Implementation / step plan
+
+This section is the *step-by-step ship plan* — how to chunk the
+work into landable PRs. The design above answers *what* and *why*;
+this answers *how*.
+
+### Phasing overview
 
 ```
 Step 1: rexx_exists + rexx_list (one-shot helpers)
@@ -52,9 +111,9 @@ Each step is small: Step 1 is ~40 LOC C, Step 2 is ~120 LOC C +
 
 ---
 
-## Step 1 — `rexx_exists` + `rexx_list`
+### Step 1 — `rexx_exists` + `rexx_list`
 
-### Deliverables
+#### Deliverables
 
 - Two new C entries in `modamiga.c`, both gated on the existing
   `MICROPY_PY_AMIGA` block:
@@ -93,7 +152,7 @@ Each step is small: Step 1 is ~40 LOC C, Step 2 is ~120 LOC C +
   { MP_ROM_QSTR(MP_QSTR_rexx_list),   MP_ROM_PTR(&amiga_rexx_list_obj) },
   ```
 
-### Concurrency / safety
+#### Concurrency / safety
 
 - `Forbid()` / `Permit()` braces so the port list can't mutate
   mid-walk. `Forbid` is light enough that wrapping the whole list
@@ -106,7 +165,7 @@ Each step is small: Step 1 is ~40 LOC C, Step 2 is ~120 LOC C +
 - Empty list (no public ports — degenerate case, doesn't happen on
   a real boot) returns `[]` rather than raising.
 
-### Verification
+#### Verification
 
 REPL on target (Amiberry):
 
@@ -126,11 +185,11 @@ checks the entries are callable and return the right shapes.
 
 ---
 
-## Step 2 — `RexxClient` persistent client
+### Step 2 — `RexxClient` persistent client
 
-### Deliverables
+#### Deliverables
 
-#### C-side primitives in `modamiga.c`
+##### C-side primitives in `modamiga.c`
 
 Refactor the one-shot send path (`amiga_rexx_send_fn`) so the
 core "wrap command in argstring + PutMsg + Wait" loop becomes a
@@ -157,7 +216,7 @@ The at-exit chain ensures a forgotten close doesn't leak the
 `MsgPort` on process exit; same pattern as the existing
 `amiga_rexx_shutdown()`.
 
-#### Python `RexxClient` class in `amiga.py`
+##### Python `RexxClient` class in `amiga.py`
 
 ```python
 class RexxClient:
@@ -213,7 +272,7 @@ class RexxClient:
         return "<RexxClient host=%r %s>" % (self._host, state)
 ```
 
-### Verification
+#### Verification
 
 REPL on target:
 
@@ -233,9 +292,9 @@ faster than 100 calls through `amiga.rexx_send`.
 
 ---
 
-## Step 3 — Docs + tests
+### Step 3 — Docs + tests
 
-### Deliverables
+#### Deliverables
 
 - `docs/amiga.md` Phase 32 → ✅; section gains a "Status — done"
   block listing the three new entries and noting the cleanup-chain
@@ -248,7 +307,7 @@ faster than 100 calls through `amiga.rexx_send`.
   - `RexxClient` instantiates, has `.send` / `.close` / `__enter__`
   - `RexxClient.send` on a closed instance raises `ValueError`
 
-### Variant gating
+#### Variant gating
 
 All three shipped variants include the additions —
 `rexxsyslib.library` is part of any Workbench install and there's
@@ -256,7 +315,7 @@ no external SDK. Per-variant text-segment growth: ~600 bytes.
 
 ---
 
-## Cross-cutting concerns
+### Cross-cutting concerns
 
 - **No Forbid leaks.** Both `rexx_exists` and `rexx_list` open
   Forbid blocks; the bodies match the precedent in
@@ -276,17 +335,15 @@ no external SDK. Per-variant text-segment growth: ~600 bytes.
   client's reply port is `Wait`-ed on synchronously and Ctrl+C
   is latched, raised after the reply lands.
 
----
+## Files
 
-## Out-of-scope items reaffirmed
+```
+ports/amiga/modamiga.c                  — five new C entries
+                                          (rexx_exists, rexx_list,
+                                          rexx_client_open/close/send);
+                                          amiga_rexx_send_via_port helper
+ports/amiga/modules/amiga.py            — RexxClient Python facade
+tests/ports/amiga/test_rexx_polish.py   — vamos arg-shape smoke
+```
 
-- Migrating the existing `amiga.rexx_*` flat surface into an
-  `amiga.rexx.*` sub-module — breaking change for the inbound
-  server side (Phase 18); not worth it
-- Async send (fire-and-forget without waiting for reply) — easy
-  add later but not in scope for Phase 32
-- Reshaping `amiga.rexx_send` / `amiga.rexx` to use the client
-  class internally — the per-call MsgPort cost is invisible for
-  single sends; the polish is for loops
-- Bidirectional Port objects (a single object that's both a
-  server and a client) — separate phase if needed
+Variants: all three. ~1.4 KB text per variant.

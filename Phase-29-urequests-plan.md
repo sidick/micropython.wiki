@@ -1,17 +1,86 @@
-# Phase 29 — `urequests` step plan
+# Phase 29 — `urequests` frozen HTTP/HTTPS client
 
-Companion to the Phase 29 design block in
-[Amiga port design](Amiga-port-design).
-That section answers *what* and *why*; this file is the
-*step-by-step ship plan* — how to chunk the work into landable,
-individually-testable PRs.
+> Part of the [Amiga port design log](Amiga-port-design#phase-status).
+
+Convenience client built on top of Phase 9 (`socket`) and Phase 28
+(`ssl`). Same shape as upstream `micropython-lib`'s `requests`:
+
+```python
+import urequests
+r = urequests.get("https://www.python.org/")
+print(r.status_code)
+print(r.text[:200])
+r.close()
+```
+
+Shipped in five steps over commits `3455810e4` (Step 1),
+`de03cc93b` (Steps 2–4), and the doc-flip in this section.
+End-to-end verified under Amiberry against
+`www.example.com` (HTTP + gzip), `httpbin.org` (HTTP +
+chunked + POST echo for both `json=` and `data=dict`), and
+`www.python.org` (HTTPS, 48 887 B of HTML through the Phase 28
+TLS stack).
 
 Phase 29 is pure-Python frozen onto the variants that already
 ship `socket` and `ssl` (`standard`, `68020fpu`, `68040`); the
 `minimal` variant — which gates `MICROPY_PY_AMIGA_SOCKET` off,
 therefore also `MICROPY_PY_AMIGA_SSL` — gets nothing.
 
-## Phasing overview
+---
+
+## Design and rationale
+
+### Scope
+
+- `urequests.get / post / put / delete / patch / head`
+- `Response` with `.status_code`, `.reason`, `.headers`, `.text`,
+  `.content`, `.json()`, `.close()`
+- HTTP/1.0 wire format (`Connection: close`), HTTP/1.1 read tolerance
+- `https://` via the existing `ssl.SSLContext` setup
+  (`CERT_REQUIRED` + `set_default_verify_paths()` against the AmiSSL
+  trust store)
+- Optional gzip decompression via the existing `deflate` module
+- POSTing `data=` (urlencoded), `json=` (auto-serialised), `headers=` overrides
+
+### Out of scope
+
+- Persistent / keep-alive connections — needs HTTP/1.1 keep-alive
+  state-machine, deferred
+- Sessions / cookies — deferred
+- Streaming uploads / `multipart/form-data` — deferred
+- HTTP/2, async — deferred (no asyncio yet)
+- HTTPS hostname verification customisation (default-only)
+- Authentication helpers beyond a caller-supplied `Authorization`
+  header
+
+### Known limitation
+
+Inherits the Phase 28 AmiSSL ↔ modern-CDN issue
+([Phase 28](Phase-28-ssl-plan)): `urequests.get` against
+TLS-1.3-eager hosts (Cloudflare, GitHub) will succeed the handshake
+then fail the write. Direct origins that still negotiate TLS 1.2 by
+default work.
+
+In more detail: against modern HTTPS servers with short
+request-read timeouts (Cloudflare's edge, GitHub's API, etc.)
+`urequests.get` will complete the TLS 1.3 handshake then raise
+`OSError: TLS: ... Broken pipe` because the 68k CPU can't finish
+the handshake and write the request before the server-side
+timeout fires. Per the AmiSSL maintainer
+([jens-maus/amissl#111](https://github.com/jens-maus/amissl/issues/111))
+this is a processor-speed limitation, not an AmiSSL or
+Cloudflare bug — AmiSSL is OpenSSL, and the Amiga's CPU just
+isn't fast enough at modern TLS. Direct origins with looser
+timeouts (`www.python.org`, etc.) work cleanly.
+
+---
+
+## Implementation / step plan
+
+This section is the *step-by-step ship plan* — how the work was
+chunked into landable, individually-testable PRs.
+
+### Phasing overview
 
 ```
 Step 1: skeleton (HTTP/1.0 GET) → Step 2: chunked TE + gzip
@@ -36,9 +105,9 @@ the only place the API surface grows materially.
 
 ---
 
-## Step 1 — Core HTTP GET + Response
+### Step 1 — Core HTTP GET + Response
 
-### Deliverables
+#### Deliverables
 
 - `ports/amiga/modules/urequests.py`:
   - `class Response`:
@@ -56,7 +125,7 @@ the only place the API surface grows materially.
     - Build `Response` from the connected socket and return it.
   - Convenience wrappers `get`, `head` (`post`/`put`/`delete`/`patch` arrive in Step 4).
 
-### Verification
+#### Verification
 
 - `urequests.get("http://www.example.com/")` → `.status_code == 200`,
   `.text` contains `<title>Example Domain</title>`.
@@ -67,9 +136,9 @@ the only place the API surface grows materially.
 
 ---
 
-## Step 2 — Chunked transfer encoding + gzip decompression
+### Step 2 — Chunked transfer encoding + gzip decompression
 
-### Deliverables
+#### Deliverables
 
 - `Response._read_chunked()` — read `chunk-size CRLF chunk-data
   CRLF ... 0 CRLF CRLF`. Handles the `;` extension separator
@@ -81,14 +150,14 @@ the only place the API surface grows materially.
 - If `Content-Encoding: gzip` (or `deflate`), decompress through
   `deflate.DeflateIO(io.BytesIO(raw), deflate.GZIP).read()`.
 
-### Verification
+#### Verification
 
 - A server that's known to chunk (`http://httpforever.com/` or a
   local Python `python3 -m http.server` returning chunked responses).
 - A gzip-serving endpoint: e.g. `http://www.python.org/` with
   `Accept-Encoding: gzip` in our default request.
 
-### Dependency note
+#### Dependency note
 
 `deflate` must be in our build. `MICROPY_PY_DEFLATE` is set under
 `MICROPY_CONFIG_ROM_LEVEL_EXTRA_FEATURES` (our level). Confirm
@@ -98,9 +167,9 @@ and document.
 
 ---
 
-## Step 3 — HTTPS via `ssl.SSLContext`
+### Step 3 — HTTPS via `ssl.SSLContext`
 
-### Deliverables
+#### Deliverables
 
 - In `urequests.request()`, when the URL is `https://`:
   ```python
@@ -116,32 +185,19 @@ and document.
 - Use `SSLSocket.write` / `read` (our Phase 28 stream protocol
   surface) for I/O on the wrapped socket.
 
-### Verification
+#### Verification
 
 - `urequests.get("https://www.python.org/")` → 200 OK, HTML body.
 - `urequests.get("https://example.com")` against a Cloudflare-fronted
   host — known to fail with the server-timeout-on-slow-CPU issue
-  inherited from Phase 28; documented but not gated out.
-
-### Known limitation
-
-`urequests.get` against modern HTTPS servers with short
-request-read timeouts (Cloudflare's edge, GitHub's API, etc.)
-will complete the TLS 1.3 handshake then raise
-`OSError: TLS: ... Broken pipe` because the 68k CPU can't finish
-the handshake and write the request before the server-side
-timeout fires. Per the AmiSSL maintainer
-([jens-maus/amissl#111](https://github.com/jens-maus/amissl/issues/111))
-this is a processor-speed limitation, not an AmiSSL or
-Cloudflare bug -- AmiSSL is OpenSSL, and the Amiga's CPU just
-isn't fast enough at modern TLS. Direct origins with looser
-timeouts (`www.python.org`, etc.) work cleanly.
+  inherited from Phase 28; documented but not gated out. See the
+  [Known limitation](#known-limitation) above.
 
 ---
 
-## Step 4 — `post` / `put` / `delete` / `patch` + kwargs
+### Step 4 — `post` / `put` / `delete` / `patch` + kwargs
 
-### Deliverables
+#### Deliverables
 
 - Verb wrappers: `post`, `put`, `delete`, `patch` (plus `options`
   if cheap).
@@ -158,7 +214,7 @@ timeouts (`www.python.org`, etc.) work cleanly.
 - Caller's `headers` dict wins over our defaults (case-insensitive
   override): if caller sets `Content-Type`, don't double-send.
 
-### Verification
+#### Verification
 
 - `urequests.post("https://httpbin.org/post", json={"a": 1})`
   returns 200 with the echoed JSON in `.json()`.
@@ -167,9 +223,9 @@ timeouts (`www.python.org`, etc.) work cleanly.
 
 ---
 
-## Step 5 — Freeze, variant gating, docs, tests
+### Step 5 — Freeze, variant gating, docs, tests
 
-### Deliverables
+#### Deliverables
 
 - `ports/amiga/manifest.py`:
   - `freeze("$(PORT_DIR)/modules", "urequests.py")`
@@ -184,14 +240,14 @@ timeouts (`www.python.org`, etc.) work cleanly.
   that hits `http://www.example.com/` and `https://www.python.org/`
   and prints the first response line + content length.
 
-### Verification
+#### Verification
 
 - `import urequests; urequests.get("http://www.example.com/").text[:80]`
   on the on-device runner against the `standard` binary.
 
 ---
 
-## Cross-cutting concerns
+### Cross-cutting concerns
 
 - **HTTP/1.0 wire form.** We send `HTTP/1.0` with `Connection: close`
   so we can do "read until EOF" without managing keep-alive state.
@@ -216,15 +272,19 @@ timeouts (`www.python.org`, etc.) work cleanly.
 
 ---
 
-## Out-of-scope items reaffirmed
+## Files
 
-- HTTP/1.1 keep-alive / `Session`.
-- Cookies / cookie jar.
-- Streaming uploads (`data=<iterator>`), `multipart/form-data`.
-- HTTPS hostname verification customisation (default-only).
-- HTTP/2, async, websocket.
-- Authentication helpers beyond a caller-supplied `Authorization`
-  header.
+```
+ports/amiga/modules/urequests.py            — frozen pure-Python module
+ports/amiga/manifest.py                      — freeze rule
+tests/ports/amiga/test_urequests_smoke.py    — on-target smoke (Amiberry, AmiSSL installed)
+```
+
+All three shipped variants (`standard`, `68020fpu`, `68040`)
+include it; `minimal` does not ship `socket`/`ssl`, so it gets
+nothing.
+
+---
 
 ## Status — done
 

@@ -1,18 +1,14 @@
-# Phase 30 — Intuition requester dialogs step plan
+# Phase 30 — Intuition requester dialogs
 
-Companion to the Phase 30 design block in
-[Amiga port design](Amiga-port-design).
-That section answers *what* and *why*; this file is the *step-by-step
-ship plan* — how to chunk the work into landable PRs.
+> Part of the [Amiga port design log](Amiga-port-design#phase-status).
 
-Phase 30 lands a small C module that wraps `intuition.library`'s
-`EasyRequestArgs()` family. Three Python entry points:
+`amiga.intuition` C sub-module exposing `intuition.library`'s
+`EasyRequest` family. Three entry points:
 
 ```python
 from amiga import intuition
 
-idx = intuition.easy_request("Title",
-                             "Are you sure?\nThis can't be undone.",
+idx = intuition.easy_request("Title", "Body line one.\nBody line two.",
                              ["Yes", "No", "Cancel"])
 ok  = intuition.auto_request("Replace existing file?", yes="Yes", no="No")
 intuition.message("Done.", button="OK")
@@ -27,7 +23,70 @@ The module is shared across all four variants — `intuition.library`
 ships with every AmigaOS install, there's no external SDK, and the
 size cost is small (~1.5 KB text).
 
-## Phasing overview
+## Design and rationale
+
+### Scope
+
+- `easy_request(title, body, buttons)` → int (0-based button index;
+  rightmost button is always the "cancel" / 0 convention)
+- `auto_request(body, yes="Yes", no="No")` → bool, two-button wrapper
+- `message(body, button="OK")` → None, single-button notice
+- printf-escape safety (raw user strings are passed as `%s` args,
+  not as the format string)
+- Latin-1 codec for the title/body so non-ASCII text renders
+  cleanly under AmigaOS Topaz/CP-1252 displays
+
+### Out of scope
+
+- Arbitrary window/widget surfaces — see "Non-goals"
+- Custom gadgets, file/font/screen pickers ([Phase 31](Phase-31-asl-plan)
+  handles file)
+- Non-blocking / async requesters — modal only
+
+### Dependencies
+
+- `intuition.library` opened lazily on first call (cached base)
+- Uses Phase 17's library-calling infrastructure as fallback if
+  preferred over explicit C, but a direct C module is probably
+  simpler given how concentrated the API surface is
+
+### Status — done
+
+Three Python entry points, all backed by a single `EasyRequestArgs`
+call through `intuition.library` v36+:
+
+| Function | Returns |
+|---|---|
+| `intuition.easy_request(title, body, buttons)` | int — 0-based leftmost button index |
+| `intuition.auto_request(body, yes="Yes", no="No")` | bool — True iff Yes clicked |
+| `intuition.message(body, button="OK")` | None |
+
+Translation: AmigaOS conventionally numbers buttons rightmost-is-0
+(`EasyRequest` returns 0 for the right gadget, 1 for the next, …,
+N-1 for the leftmost). The module flips that to Python's natural
+0-based-leftmost so `buttons[easy_request(...)]` does the right thing.
+
+`es_TextFormat` is hard-coded to `"%s"` and the body is passed as the
+single varargs arg, so a `%` in the body is rendered literally rather
+than interpreted as a printf directive.
+
+Vamos has a no-op `EasyRequest` stub — useful for confirming the call
+threads through cleanly but not for end-to-end visual checks. Those
+need Amiberry or real hardware. Verified working under Amiberry
+2026-05-31; intuition.library opens its own screen if no public
+screen is currently up, so the requester appears regardless of
+whether Workbench is loaded.
+
+## Implementation / step plan
+
+This section is the *step-by-step ship plan* — how to chunk the work
+into landable PRs. The design block above answers *what* and *why*.
+
+Phase 30 lands a small C module that wraps `intuition.library`'s
+`EasyRequestArgs()` family, exposing the three Python entry points
+shown at the top of this page.
+
+### Phasing overview
 
 ```
 Step 1: C module skeleton + easy_request → Step 2: auto_request + message
@@ -46,9 +105,9 @@ purely paperwork.
 
 ---
 
-## Step 1 — `easy_request`
+### Step 1 — `easy_request`
 
-### Deliverables
+#### Deliverables
 
 - `ports/amiga/modintuition.c` — new C source.
 - Lazy `IntuitionBase = OpenLibrary("intuition.library", 36)` cached
@@ -86,14 +145,14 @@ purely paperwork.
     `(r == 0) ? (N - 1) : (r - 1)` where N is the button count.
   - Free the joined-labels buffer; return the int.
 
-### Why `EasyRequestArgs` rather than the varargs `EasyRequest`
+#### Why `EasyRequestArgs` rather than the varargs `EasyRequest`
 
 `EasyRequest`'s varargs pull `va_arg` from `va_list`, which is
 caller-frame-dependent on m68k cdecl. We'd need to build the
 arg block by hand anyway. `EasyRequestArgs` documents the args
 pointer explicitly, which is what we already have to do.
 
-### Verification
+#### Verification
 
 Visual check under Amiberry from the interactive REPL:
 
@@ -111,7 +170,7 @@ Visual check under Amiberry from the interactive REPL:
 Repeat with a single-button list `["OK"]` — returns 0 either way
 since rightmost == leftmost when N=1.
 
-### Error handling
+#### Error handling
 
 | Failure | Behaviour |
 |---|---|
@@ -125,9 +184,9 @@ since rightmost == leftmost when N=1.
 
 ---
 
-## Step 2 — `auto_request` + `message`
+### Step 2 — `auto_request` + `message`
 
-### Deliverables
+#### Deliverables
 
 - Both live in the same `modintuition.c` as Step 1 — implemented
   as thin wrappers around the same `easy_request_impl` static
@@ -148,7 +207,7 @@ since rightmost == leftmost when N=1.
   Now `from amiga import intuition` and `amiga.intuition.message(...)`
   both work.
 
-### Verification
+#### Verification
 
 ```python
 >>> intuition.auto_request("Replace existing file?")
@@ -159,7 +218,7 @@ False  # user clicked No
 # requester pops, user clicks OK, returns None
 ```
 
-### Surface coverage notes
+#### Surface coverage notes
 
 - Three-arg shape used by `easy_request` doesn't translate cleanly
   into `MP_DEFINE_CONST_FUN_OBJ_3` if we want kwargs; use
@@ -169,9 +228,9 @@ False  # user clicked No
 
 ---
 
-## Step 3 — Docs + tests
+### Step 3 — Docs + tests
 
-### Deliverables
+#### Deliverables
 
 - `docs/amiga.md` Phase 30 status → ✅; the section gains a short
   "Status — done" block listing the three functions and noting
@@ -184,7 +243,7 @@ False  # user clicked No
   (mock out `_intuition.easy_request` and check the wrappers
   pass the right labels). Runs under vamos.
 
-### Variant gating
+#### Variant gating
 
 All four variants ship the module — `intuition.library` is part
 of every AmigaOS install and there's no external SDK to fetch.
@@ -192,7 +251,7 @@ Size cost: ~1.5 KB text.
 
 ---
 
-## Cross-cutting concerns
+### Cross-cutting concerns
 
 - **Modal blocking.** `EasyRequestArgs` is fully blocking — the
   Python call doesn't return until the user clicks a button. This
@@ -220,14 +279,27 @@ Size cost: ~1.5 KB text.
 
 ---
 
-## Out-of-scope items reaffirmed
+### Out-of-scope items reaffirmed
 
 - Arbitrary windows / widgets / event loops — `easy_request` is
   the only blocking-modal Intuition surface we need.
 - Custom gadgets, font requesters, screen pickers, palette
   requesters — separate APIs, separate phases.
-- File requester — that's `asl.library`, Phase 31.
+- File requester — that's `asl.library`, [Phase 31](Phase-31-asl-plan).
 - Non-blocking / async requesters — needs `BuildEasyRequest` +
   `SysReqHandler`, deferred.
 - Hooking the IDCMP signal to get richer button events — the
   return value from `EasyRequestArgs` is enough for our use case.
+
+## Files
+
+```
+ports/amiga/modintuition.c                  — C module (~180 LOC)
+ports/amiga/Makefile                        — adds modintuition.c to SRC_C / SRC_QSTR
+ports/amiga/modules/amiga.py                — adds `import _intuition as intuition`
+tests/ports/amiga/test_intuition_argshape.py — vamos arg-shape smoke test
+docs/amiga.md                               — Phase 30 status flip + done block
+docs/amiga-testing.md                       — Intuition subsection
+```
+
+Variants: all four. ~1.5 KB text per variant, no network/SSL deps.

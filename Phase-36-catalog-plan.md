@@ -1,25 +1,75 @@
-# Phase 36 — `amiga.catalog` step plan
+# Phase 36 — `amiga.catalog`
 
-Companion to the Phase 36 design block in
-[Amiga port design](Amiga-port-design).
-That section answers *what* and *why*; this file is the
-*step-by-step ship plan* — how to chunk the work into landable PRs.
+> Part of the [Amiga port design log](Amiga-port-design#phase-status).
 
-Phase 36 wraps `locale.library`'s catalog lookup so localized apps
-can read their translated strings, plus surfaces the system's
-preferred language:
+`amiga.catalog` wraps `locale.library`'s catalog lookup so
+localized apps can read their translated strings, plus surfaces
+the system's preferred language.
 
 ```python
 from amiga import catalog
 
-with catalog.open("MyApp.catalog", version=1) as cat:
+print(catalog.language())          # 'english' / 'german' / 'français'
+
+# Stock-Workbench tip: pass built_in_language= so locale.library
+# actually loads a translation file rather than short-circuiting
+# on "you already have English built in".
+with catalog.open("MyApp.catalog", version=1,
+                  language="english",
+                  built_in_language="german") as cat:
     print(cat.lookup(1, "Default English string"))
     print(cat.lookup(2, "Cancel"))
-
-print(catalog.language())  # 'english' / 'german' / 'français'
 ```
 
-## Phasing overview
+## Design and rationale
+
+### Surface
+
+| Call | Returns | Notes |
+|------|---------|-------|
+| `catalog.open(name, version=0, language=None, built_in_language=None)` | `Catalog` | `OpenCatalogA(NULL, name, [OC_Version, OC_BuiltInLanguage?, OC_Language?, TAG_DONE])`. `OSError(ENOENT)` if `locale.library` returns NULL (catalog not found, or language matches `built_in_language` so nothing to load). `OSError(EIO)` if `locale.library` itself can't open. |
+| `catalog.language()` | `str` | First preferred language from `Locale->loc_PrefLanguages[0]`. Returns `"english"` if no preference is set or `locale.library` is unavailable. |
+| `catalog.Catalog` | type | Re-exported so `isinstance(c, catalog.Catalog)` works. |
+
+`Catalog` methods:
+
+| Op | Notes |
+|----|-------|
+| `cat.lookup(id, default)` | `GetCatalogStr(cat, id, default)`. Returns the catalog string or the `default` if `id` is absent. Defaults to AmigaOS contract: never raises on a missing entry. A closed catalog also returns the default (the NULL is forwarded straight into `GetCatalogStr`). |
+| `cat.close()` / `__del__` | `CloseCatalog`. Idempotent. |
+| `with catalog.open(...) as cat:` | `__enter__` / `__exit__` close the catalog on block exit. |
+
+`built_in_language=` kwarg note: AmigaOS `OpenCatalog` short-circuits
+when the requested `language` matches the catalog's built-in
+language — there's nothing to load, so it returns NULL. To force a
+translation lookup even when asking for the "same" language as the
+binary's built-in strings (e.g. when probing English-only catalogs
+on an English Workbench), pass a different code via
+`built_in_language`. The implementation step plan below has a
+worked example.
+
+### Out of scope
+
+- Writing catalogs (`flexcat`-style compilation). That's a build-
+  time tool, not a runtime API.
+- Conversion of locale-specific date / number / currency formats
+  — separate phase if needed; would wrap `FormatString` etc.
+- Multi-catalog merging / fallback chains — `OpenCatalog` already
+  picks the right language automatically.
+- Exposing `Locale` directly. `language()` covers the one field
+  callers actually want; the rest of `struct Locale` is a
+  read-only system snapshot that would invite lifetime confusion.
+
+### Dependencies
+
+- `locale.library` v38+ (OS 2.1). Lazy open; no explicit close.
+
+## Implementation / step plan
+
+This section is the *step-by-step ship plan* — how to chunk the
+work into landable PRs. The design above answers *what* and *why*.
+
+### Phasing overview
 
 ```
 Step 1: _catalog C module + Catalog type + language() + vamos smoke
@@ -36,9 +86,9 @@ Step 1 is ~150 LOC C; Step 2 is paperwork.
 
 ---
 
-## Step 1 — `_catalog` module + Catalog type + language() + smoke
+### Step 1 — `_catalog` module + Catalog type + language() + smoke
 
-### Deliverables
+#### Deliverables
 
 - `ports/amiga/modcatalog.c` (~150 LOC). Module registered as
   `_catalog` via `MP_REGISTER_MODULE(MP_QSTR__catalog, ...)`,
@@ -65,7 +115,7 @@ Step 1 is ~150 LOC C; Step 2 is paperwork.
 - `ports/amiga/modules/amiga.py`:
   - `import _catalog as catalog`
 
-### Implementation notes
+#### Implementation notes
 
 - `LocaleBase` is opened lazily on first call (`OpenLibrary
   ("locale.library", 38)`). No explicit close — `locale.library`
@@ -89,7 +139,7 @@ Step 1 is ~150 LOC C; Step 2 is paperwork.
   to copy via `mp_obj_new_str` because the lifetime tracks the
   Catalog object the Python caller owns.
 
-### Verification
+#### Verification
 
 Vamos smoke (`tests/ports/amiga/test_catalog_smoke.py`):
 
@@ -130,9 +180,9 @@ Amiberry interactive verification:
 
 ---
 
-## Step 2 — Docs flip + closing tests
+### Step 2 — Docs flip + closing tests
 
-### Deliverables
+#### Deliverables
 
 - `docs/amiga.md` Phase 36 status → ✅; section gains a full
   surface matrix (`open` / `lookup` / `close` / `language`).
@@ -156,7 +206,7 @@ callers can force a translation file lookup anyway.
 
 ---
 
-## Cross-cutting concerns
+### Cross-cutting concerns
 
 - **`locale.library` version.** v38 (OS 2.1) is the baseline.
   Earlier Kickstarts don't ship it; `open()` raises
@@ -173,7 +223,7 @@ callers can force a translation file lookup anyway.
 
 ---
 
-## Out-of-scope items reaffirmed
+### Out-of-scope items reaffirmed
 
 - Writing catalogs (`flexcat`-style compilation). That's a
   build-time tool, not a runtime API.
@@ -184,3 +234,15 @@ callers can force a translation file lookup anyway.
 - Exposing `Locale` directly (it's the system Locale, not a
   per-application object; `language()` covers the one field
   callers actually want).
+
+## Files
+
+```
+ports/amiga/modcatalog.c                — C module + Catalog type
+ports/amiga/modules/amiga.py            — `import _catalog as catalog`
+tests/ports/amiga/test_catalog_smoke.py — vamos arg-shape smoke
+```
+
+Variants: all three. ~1 KB text per variant.
+</content>
+</invoke>

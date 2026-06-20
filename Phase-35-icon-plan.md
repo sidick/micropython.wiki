@@ -1,9 +1,11 @@
-# Phase 35 — `amiga.icon` step plan
+# Phase 35 — `amiga.icon`
 
-Companion to the Phase 35 design block in
-[Amiga port design](Amiga-port-design).
-That section answers *what* and *why*; this file is the
-*step-by-step ship plan* — how to chunk the work into landable PRs.
+> Part of the [Amiga port design log](Amiga-port-design#phase-status).
+
+`amiga.icon` is a C sub-module wrapping `icon.library` for full
+`.info` file manipulation. Goes beyond the read-only
+`amiga.tooltype()` we already had (which only looks up *one*
+tooltype on the *launched* tool icon).
 
 Phase 35 graduates `icon.library` access from the single
 read-only `amiga.tooltype()` peek to a full `DiskObject` round-trip
@@ -12,18 +14,96 @@ surface, so Python can read, edit, create, and write `.info` files:
 ```python
 from amiga import icon
 
+# Read a .info file (path without the .info suffix, AmigaOS convention)
 dobj = icon.read("Work:Tools/Editor")
-print(dobj.type, dobj.default_tool, dobj.stack_size)
-dobj.stack_size = 16384
+print(dobj.type)            # 'tool' / 'project' / 'drawer' / ...
+print(dobj.default_tool)    # 'C:Ed' or similar for project icons
+print(dobj.stack_size)      # 8192
+
+# Tooltypes are exposed as a dict-shaped accessor.
+print(dobj.tooltypes["WINDOW"])
 dobj.tooltypes["FONT"] = "topaz.font/8"
+dobj.tooltypes["FLAG"] = None              # bare flag tooltype (no '=')
+del dobj.tooltypes["OLD_KEY"]
+
+# Position on the parent drawer.
+dobj.current_x, dobj.current_y = 16, 24
+
+# Write back.
 icon.write("Work:Tools/Editor", dobj)
 
+# Create a fresh project icon from scratch.
 new = icon.new(icon.WBPROJECT, default_tool="C:Ed",
                tooltypes={"WINDOW": "CON:0/0/640/256/Title"})
 icon.write("Work:Notes", new)
+new.close()
 ```
 
-## Phasing overview
+## Design and rationale
+
+### Surface
+
+| Call | Returns | Notes |
+|------|---------|-------|
+| `icon.read(path)` | `DiskObject` | `GetDiskObject` wrapper. `OSError(ENOENT)` if the `.info` doesn't exist. |
+| `icon.write(path, dobj)` | `None` | `PutDiskObject`. `OSError(EIO)` on failure. Doesn't refresh the parent Workbench window (out of scope — that's `workbench.library`'s `UpdateWorkbench`). |
+| `icon.new(type, **kwargs)` | `DiskObject` | `GetDefDiskObject(type)` for the system default image. Kwargs `default_tool` / `stack_size` / `current_x` / `current_y` / `tooltypes` applied in one pass. `OSError(EINVAL)` if the type code isn't recognised. |
+| `icon.WBDISK / WBDRAWER / WBTOOL / WBPROJECT / WBGARBAGE / WBDEVICE / WBKICK / WBAPPICON` | int | Raw `do_Type` values from `<workbench/workbench.h>`. |
+| `icon.DiskObject` | type | Re-exported so `isinstance(d, icon.DiskObject)` works. |
+
+`DiskObject` attributes:
+
+| Attr | Type | R/W | Notes |
+|------|------|-----|-------|
+| `.type` | `str` | R | `"disk"` / `"drawer"` / `"tool"` / `"project"` / `"garbage"` / `"device"` / `"kick"` / `"appicon"`. Falls back to the raw int for any future code. |
+| `.default_tool` | `str` or `None` | R/W | `None` clears (icon.library treats NULL/empty as "none"). |
+| `.stack_size` | `int` | R/W | `do_StackSize`. |
+| `.current_x`, `.current_y` | `int` | R/W | Icon position on the parent drawer. |
+| `.tooltypes` | `DiskObjectTooltypes` | R/W via methods | Dict-shaped mapping (see below). |
+| `.close()` / `__del__` | — | — | Releases the underlying allocation. Idempotent. |
+
+`DiskObjectTooltypes` mapping methods:
+
+| Op | Notes |
+|----|-------|
+| `tt[k]` | Returns the value as `bytes` (empty `b""` for flag-style entries). `KeyError` if absent. |
+| `tt[k] = v` | `v` is `str` / `bytes` (writes `"KEY=VALUE"`) or `None` (writes flag-style `"KEY"`). `TypeError` for anything else. |
+| `del tt[k]` | `KeyError` if absent. |
+| `k in tt` / `len(tt)` / `iter(tt)` | Standard dict semantics; iteration yields keys as `str`. |
+| `tt.keys()` / `.values()` / `.items()` / `.get(k, default)` | List-returning helpers (no view objects). |
+
+Ownership: a freshly-read DiskObject has icon.library-owned
+`do_DefaultTool` / `do_ToolTypes`; the first mutation deep-copies
+them into Python-owned `AllocVec` buffers so subsequent edits are
+free. `.close()` swaps the original pointers back in before
+`FreeDiskObject` so the library's teardown only sees memory it
+allocated.
+
+### Out of scope
+
+- Editing the icon's image data (`do_Gadget->GadgetRender` /
+  `SelectRender`) — that's a substantial surface (planar image
+  munging, palette handling); separate phase if ever needed.
+- App icons (`AddAppIcon`) — that's
+  `workbench.library`, not `icon.library`.
+- NewIcon / GlowIcon / OS3.5+ ColorIcon extended IFF chunks —
+  the basic `do_Gadget` planar icon is enough for round-tripping.
+- Workbench-window refresh after `icon.write` — caller can drive
+  that via ARexx (`WORKBENCH UPDATE`) if they need it.
+
+### Dependencies
+
+- `icon.library` (lazy open, same pattern as Phases 30 / 31 / 33).
+  Already partially used internally for `amiga.tooltype` /
+  `amiga.wb_selected_files` via the cached DiskObject in main.c —
+  Phase 35 exposes the broader surface.
+
+## Implementation / step plan
+
+This is the *step-by-step ship plan* — how to chunk the work into
+landable PRs.
+
+### Phasing overview
 
 ```
 Step 1: icon.read + DiskObject (read-only) + WB* constants
@@ -44,9 +124,9 @@ adds another ~200 LOC C and ~30 LOC Python, Step 3 is paperwork.
 
 ---
 
-## Step 1 — `icon.read` + DiskObject (read-only) + WB* constants
+### Step 1 — `icon.read` + DiskObject (read-only) + WB* constants
 
-### Deliverables
+#### Deliverables
 
 - `ports/amiga/modicon.c` (~250 LOC). Module registered as `_icon`
   via `MP_REGISTER_MODULE(MP_QSTR__icon, ...)` (matching the
@@ -91,7 +171,7 @@ adds another ~200 LOC C and ~30 LOC Python, Step 3 is paperwork.
 - `ports/amiga/modules/amiga.py`:
   - `import _icon as icon  # re-exported as amiga.icon`
 
-### Implementation notes
+#### Implementation notes
 
 - Reuse the existing `amiga_icon_open()` helper from `main.c`
   rather than redefining `IconBase`. The header for that is already
@@ -108,7 +188,7 @@ adds another ~200 LOC C and ~30 LOC Python, Step 3 is paperwork.
   entry is conceptually `"KEY=VALUE"` or just `"KEY"`. For key
   extraction, split at the first `=`.
 
-### Verification
+#### Verification
 
 Vamos smoke (`tests/ports/amiga/test_icon_smoke.py`):
 
@@ -138,9 +218,9 @@ matches whatever the tooltype currently holds.
 
 ---
 
-## Step 2 — write, new, and mutation
+### Step 2 — write, new, and mutation
 
-### Deliverables
+#### Deliverables
 
 - Mutable attributes on `DiskObject`:
   - `.default_tool = "C:Ed"` / `= None` — writes a copy through
@@ -162,7 +242,7 @@ matches whatever the tooltype currently holds.
      `current_y`, `tooltypes` dict).
   3. Return as Python-owned (so `FreeDiskObject` runs on teardown).
 
-### Implementation notes
+#### Implementation notes
 
 - `do_ToolTypes` allocation policy: the original array from
   `GetDiskObject` is owned by `icon.library`; after the first
@@ -177,7 +257,7 @@ matches whatever the tooltype currently holds.
   callers who want to build a DiskObject without an image, document
   that the result is unwritable; we won't synthesize a placeholder.
 
-### Verification
+#### Verification
 
 ```python
 new = icon.new(icon.WBPROJECT, default_tool="C:Ed",
@@ -192,9 +272,9 @@ new.close(); back.close()
 
 ---
 
-## Step 3 — Docs flip + tests
+### Step 3 — Docs flip + tests
 
-### Deliverables
+#### Deliverables
 
 - `docs/amiga.md` Phase 35 status → ✅; section gains the
   full surface matrix (which calls / which type / what they return).
@@ -209,7 +289,7 @@ new.close(); back.close()
 
 ---
 
-## Cross-cutting concerns
+### Cross-cutting concerns
 
 - **`icon.library` version.** We use the same v33 (OS 2.0+)
   baseline as `main.c`'s `amiga_icon_open`. `GetDefDiskObject` is
@@ -229,7 +309,7 @@ new.close(); back.close()
 
 ---
 
-## Out-of-scope items reaffirmed
+### Out-of-scope items reaffirmed
 
 - Editing the icon's image data (`do_Gadget->GadgetRender` /
   `SelectRender`).
@@ -237,3 +317,17 @@ new.close(); back.close()
   `icon.library`.
 - NewIcon / GlowIcon / OS3.5+ ColorIcon extended IFF chunks.
 - Drag-and-drop / IDCMP integration.
+
+## Files
+
+```
+ports/amiga/modicon.c                   — C module + DiskObject type
+ports/amiga/modules/amiga.py            — `import _icon as icon`
+ports/amiga/Makefile                    — SRC_C / SRC_QSTR += modicon.c
+tests/ports/amiga/test_icon_smoke.py    — vamos arg-shape + RAM: round trip
+docs/amiga.md                           — Phase 35 status → ✅ + surface matrix
+docs/amiga-testing.md                   — `icon` subsection
+```
+
+Variants: all three. ~5 KB text per variant (DiskObject + tooltype
+mapping protocol + write + new).

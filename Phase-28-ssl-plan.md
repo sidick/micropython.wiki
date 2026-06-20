@@ -1,17 +1,182 @@
-# Phase 28 — AmiSSL v5 step plan
+# Phase 28 — TLS/SSL via AmiSSL v5
 
-Companion to the Phase 28 design write-up in
-[Amiga port design](Amiga-port-design).
-That section answers *what* and *why*; this file is the
-*step-by-step ship plan* — how to chunk the work into landable,
-individually-testable PRs.
+> Part of the [Amiga port design log](Amiga-port-design#phase-status).
+
+Landed in six commits, end-to-end verified against `www.python.org`
+on 2026-05-31 with `CERT_REQUIRED` chain validation
+(`HTTP/1.1 200 OK`, 53 912 B HTML). This page holds both the design
+and rationale — *what* and *why* — and the step-by-step ship plan —
+*how it shipped*: the per-step deliverables, measured heap costs, the
+AmigaOS capath trailing-slash gotcha, and the modern-CDN TLS 1.3
+limitation tracked as a follow-up.
+
+Upstream MicroPython ships axTLS (small, dated, no SNI) and mbedTLS (~250 KB
+add). Neither fits the AmigaOS ethos when the platform already has a
+perfectly serviceable TLS implementation — **AmiSSL** — as a shared library.
+TLS code stays on the user's machine; we ship only the thin wrapper.
+
+AmiSSL v5 is OpenSSL 3.x: TLS 1.3, ChaCha20-Poly1305, simpler
+`TLS_client_method()`. v4 (OpenSSL 1.1.x) is EOL upstream and not worth a
+deprecated-API codepath.
+
+Usage looks like the upstream `ssl` module:
+
+```python
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+ctx.verify_mode = ssl.CERT_REQUIRED
+ctx.load_verify_locations(capath="AmiSSL:certs/")
+ws = ctx.wrap_socket(s, server_hostname="www.example.com")
+```
 
 Phase 28 lands behind a build flag (`MICROPY_PY_AMIGA_SSL`,
 defaulting to ON for the variants that already include
 `MICROPY_PY_AMIGA_SOCKET`), so partial progress doesn't disturb
 the variants that are currently green.
 
-## Phasing overview
+---
+
+## Design and rationale
+
+### How AmiSSL is opened
+
+Unlike `bsdsocket.library`, AmiSSL has a master-indirection step. v5 has a
+unified `OpenAmiSSLTags()` replacing the legacy v3/v4 triple:
+
+```c
+AmiSSLMasterBase = OpenLibrary("amisslmaster.library",
+                               AMISSLMASTER_MIN_VERSION);
+OpenAmiSSLTags(AMISSL_CURRENT_VERSION,                  // positional
+               AmiSSL_UsesOpenSSLStructs, FALSE,        // opaque-only
+               AmiSSL_GetAmiSSLBase,      &AmiSSLBase,
+               AmiSSL_GetAmiSSLExtBase,   &AmiSSLExtBase,  // OS3 split
+               AmiSSL_SocketBase,         (ULONG)SocketBase,
+               AmiSSL_ErrNoPtr,           (ULONG)&errno,
+               TAG_DONE);
+```
+
+- `AMISSL_CURRENT_VERSION` is positional, not a tag. Compiling against the
+  v5 SDK produces a binary that *requires* AmiSSL v5 at runtime — that's
+  the point of the master indirection.
+- `AmiSSL_UsesOpenSSLStructs = FALSE` — MicroPython treats `SSL_CTX *` /
+  `SSL *` / `X509 *` as opaque pointers.
+- `AmiSSLExtBase` is OS3-only: v5's API surface is large enough they
+  split it across two bases on m68k.
+- `SocketBase` is supplied in the same call — `amiga_ssl_open()` must run
+  *after* `amiga_socket_open()`.
+
+Link against **`-lamisslstubs`** (function stubs needed for callbacks like
+`SSL_CTX_set_verify(..., X509_free)`); don't use `-lamisslauto` (its
+constructor-magic open fires before `SocketBase` is valid).
+
+Headers: straight `#include <openssl/...>`, same as desktop.
+
+### Callback ABI
+
+OS3 callbacks under AmiSSL take args on the stack (not registers) and need
+`STDARGS SAVEDS` annotations:
+
+```c
+STDARGS SAVEDS static int amiga_ssl_verify_cb(int preverify_ok,
+                                              X509_STORE_CTX *ctx) { ... }
+```
+
+bebbo gcc has `__attribute__((stkparm))` and `__saveds`. Worth a
+`AMISSL_CB` macro in `amiga_ssl.h`.
+
+### Module shape
+
+`ports/amiga/modssl.c` follows the upstream `ssl` API:
+
+```python
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+ctx.verify_mode = ssl.CERT_REQUIRED
+ctx.load_verify_locations(capath="AmiSSL:certs/")
+ws = ctx.wrap_socket(s, server_hostname="www.example.com")
+```
+
+`SSLContext` wraps `SSL_CTX *`; `SSLSocket` wraps `SSL *` + fd and
+implements the stream protocol so it slots into `readline()`/`with`. Per
+socket: `SSL_new` → `SSL_set_fd` → `SSL_set_tlsext_host_name` (SNI) →
+`SSL_connect` → `SSL_read/write` → `SSL_shutdown` + `SSL_free`. Transient
+`SSL_ERROR_WANT_READ/WRITE` → `MP_EAGAIN`; terminal errors raise `OSError`
+with `ERR_error_string` text.
+
+### Cert trust
+
+Two paths:
+1. `SSL_CTX_set_default_verify_paths()` picks up
+   the `AmiSSL:certs/` c_rehash dir (the hashed CAs the AmiSSL installer
+   drops there).
+2. `ctx.load_verify_locations(cafile=...)` / `cadata=...` for custom roots.
+
+Don't ship a CA bundle in the binary — ~200 KB, gets stale fast.
+
+### Variant gating + memory
+
+```c
+#define MICROPY_PY_AMIGA_SSL (MICROPY_PY_AMIGA_SOCKET)
+```
+
+All three shipped variants link AmiSSL. If `amisslmaster.library` isn't
+installed at runtime, `import ssl` raises `ImportError`.
+
+OpenSSL 3.x is memory-hungry: `SSL_CTX` ~16 KB, each `SSL` ~48 KB, CA store
+~200 KB. Two HTTPS connections push the 256 KB `standard` heap to the edge
+— but AmiSSL allocates from system memory (`MEMF_ANY`), not MicroPython's
+GC heap, so `-X heap=` doesn't help; the lever is total system Fast RAM.
+(The measured numbers from the implemented port are in Step 5 below.)
+
+### Deliberately *not* doing
+
+- Server-side TLS — straightforward, but the Amiga isn't a webserver host.
+- OpenSSL config-file integration — AmiSSL ships sane defaults.
+- Asyncio-friendly handshake — `MICROPY_PY_ASYNCIO (0)`; revisit when
+  asyncio lights up.
+- Touching upstream `extmod/modssl_*.c` — AmiSSL-only, port-side module.
+
+### SDK provisioning (CI + container build)
+
+`stefanreinauer/amiga-gcc:latest` ships only vbcc-side AmiSSL stubs
+(`proto/amisslmaster.h`, `proto/amissl.h`, `inline/amissl_protos.h`
+under `…/vbcc/…`). The GCC tree has no `<openssl/*>` headers, no
+`<libraries/amissl[master].h>`, and no `libamisslstubs.a`/
+`libamisslauto.a`. Phase 28 needs the AmiSSL v5 SDK layered in. Three
+options:
+
+1. **Extend the container image.** Custom Dockerfile
+   `FROM stefanreinauer/amiga-gcc:latest` that fetches the SDK from
+   <https://github.com/jens-maus/amissl/releases>, unpacks headers into
+   `/opt/amiga/m68k-amigaos/include/` and libs into
+   `/opt/amiga/m68k-amigaos/lib/`. Push to GHCR; CI workflow and
+   `tools/amiga-build.sh` both point at it. Cleanest, one-time setup.
+2. **Workflow step.** Download + unpack the SDK on every CI run.
+   Simpler setup, but adds 10–30 s per run and a network dependency on
+   GitHub releases.
+3. **Vendored in-tree.** Drop the headers + stubs under
+   `ports/amiga/amissl-sdk/`. No external deps; downside is shipping a
+   few MB of third-party code in the repo.
+
+Option 2 (workflow step + local script) was the route taken — vendor
+nothing; rely on the upstream release artefact. The mechanics are in
+Step 1 below.
+
+### Open items
+
+- **AmiSSL 4 fallback.** Land v5-only initially.
+- **Cert pinning helpers** (`set_servername_callback`, raw-public-key APIs)
+  — punt to a follow-up.
+- **Async-friendly handshake** — tied to asyncio gating.
+- **`urequests` / `mip`** — pure-Python, freeze into variant manifests
+  once `ssl` lands. (Phase 29 picks up `urequests`.)
+
+---
+
+## Implementation / step plan
+
+This is the *step-by-step ship plan* — how the work was chunked into
+landable, individually-testable PRs.
+
+### Phasing overview
 
 ```
 Step 1: SDK in build env  →  Step 2: library lifecycle  →  Step 3: SSLContext
@@ -38,13 +203,13 @@ output, and any gotchas surfaced during the work.
 
 ---
 
-## Step 1 — SDK fetched on every build
+### Step 1 — SDK fetched on every build
 
-Per the "SDK provisioning" notes on [Amiga port design](Amiga-port-design),
-option 2 (workflow step + local script) is the chosen route. Vendor
-nothing; rely on the upstream release artefact.
+Per the "SDK provisioning" notes above, option 2 (workflow step +
+local script) is the chosen route. Vendor nothing; rely on the
+upstream release artefact.
 
-### Deliverables
+#### Deliverables
 
 - `tools/amiga-fetch-amissl-sdk.sh` — downloads the AmiSSL SDK archive
   from <https://github.com/jens-maus/amissl/releases> (pinned version,
@@ -64,7 +229,7 @@ nothing; rely on the upstream release artefact.
 - Pinned version chosen — propose `AmiSSL 5.20`, the most recent
   stable at the time of writing; bump deliberately.
 
-### Verification
+#### Verification
 
 Inside the container, after the fetch step:
 
@@ -79,7 +244,7 @@ EOF
 Should produce an AmigaOS HUNK executable (we don't run it; linking
 is the test).
 
-### Notes
+#### Notes
 
 - ~10–30 s added to each clean CI run; cached across runs via
   `actions/cache` keyed on SDK version.
@@ -88,9 +253,9 @@ is the test).
 
 ---
 
-## Step 2 — Library lifecycle
+### Step 2 — Library lifecycle
 
-### Deliverables
+#### Deliverables
 
 - `ports/amiga/amiga_ssl.h` — externs for `AmiSSLBase`, `AmiSSLExtBase`,
   `AmiSSLMasterBase`; prototypes for `amiga_ssl_open()` /
@@ -114,7 +279,7 @@ is the test).
   if any qstrs land in Step 3), link `-lamisslstubs` when
   `MICROPY_PY_AMIGA_SSL=1`.
 
-### Verification
+#### Verification
 
 - Build `standard` variant. Verify text segment grows by the
   expected ~5–10 KB (mostly stub trampolines).
@@ -126,9 +291,9 @@ is the test).
 
 ---
 
-## Step 3 — `SSLContext`
+### Step 3 — `SSLContext`
 
-### Deliverables
+#### Deliverables
 
 - `ports/amiga/modssl.c` — new file, registers `ssl` module.
 - Constants: `PROTOCOL_TLS_CLIENT`, `CERT_NONE`, `CERT_OPTIONAL`,
@@ -146,7 +311,7 @@ is the test).
 - If `amiga_ssl_open()` left the base NULL → `import ssl` raises
   `ImportError("amisslmaster.library not available")`.
 
-### Verification
+#### Verification
 
 Under Amiberry:
 
@@ -163,9 +328,9 @@ constructing + finalising 10 contexts to confirm release).
 
 ---
 
-## Step 4 — `SSLSocket` + `wrap_socket`
+### Step 4 — `SSLSocket` + `wrap_socket`
 
-### Deliverables
+#### Deliverables
 
 - `SSLSocket` type in `modssl.c`, wrapping `SSL *` + the underlying
   socket fd:
@@ -182,7 +347,7 @@ constructing + finalising 10 contexts to confirm release).
 - Error mapping: terminal `SSL_get_error` values → `OSError` with
   `ERR_error_string` text.
 
-### Verification
+#### Verification
 
 Under Amiberry with network:
 
@@ -203,14 +368,14 @@ ws.close()
 Should print the start of an HTTP/1.0 response — verified on
 2026-05-31 with `HTTP/1.1 200 OK` followed by ~54 KB of HTML.
 
-### Status — verified
+#### Status — verified
 
 End-to-end HTTPS GET against `www.python.org` succeeds under
 Amiberry with full `CERT_REQUIRED` chain validation: TCP connect,
 TLS handshake + verify, write 104-byte request, read 53 912 bytes
 of HTML, clean shutdown. The pure-protocol pipeline works.
 
-### Known limitation — TLS 1.3 against modern CDNs
+#### Known limitation — TLS 1.3 against modern CDNs
 
 Cloudflare-fronted (`www.example.com`) and GitHub
 (`api.github.com`) endpoints complete the TLS 1.3 handshake
@@ -251,9 +416,10 @@ The pattern points to **AmiSSL's TLS 1.3 ClientHello / handshake
 producing a fingerprint that modern fronts choose not to talk to
 post-handshake.** It is below the MicroPython layer; we have no
 visible knob that helps. Reported upstream; not a Phase 28
-blocker.
+blocker. See [AmiSSL issue notes](Phase-28-amissl-issue) for the
+full investigation and upstream report.
 
-### Cert path gotcha
+#### Cert path gotcha
 
 `SSL_CTX_load_verify_locations(capath=...)` is sensitive to a
 trailing slash on AmigaOS: `"AmiSSL:certs/"` fails (path gets
@@ -270,9 +436,9 @@ AmiSSL handle this internally.
 
 ---
 
-## Step 5 — Variants + heap reality check
+### Step 5 — Variants + heap reality check
 
-### Deliverables
+#### Deliverables
 
 - Confirm `MICROPY_PY_AMIGA_SSL` correctly autodisables on `minimal`
   (no socket → no SSL).
@@ -286,13 +452,13 @@ AmiSSL handle this internally.
 - Update `docs/amiga.md` Phase 27 build-variants table with any
   text-segment growth.
 
-### Verification
+#### Verification
 
 - `amiga.heap_info()` snapshots around handshake.
 - `AvailMem(MEMF_ANY|MEMF_LARGEST)` snapshot to size system-memory
   vs GC-heap consumption.
 
-### Status — verified
+#### Status — verified
 
 Measured under Amiberry on 2026-05-31, standard variant, end-to-end
 HTTPS GET against `www.python.org` (53 912-byte response). Each row
@@ -332,14 +498,14 @@ session is significant but workable if Fast RAM is added. The
 `minimal` variant is the right target for tight-memory setups —
 SSL autodisables there.
 
-### Minimal variant gate — verified
+#### Minimal variant gate — verified
 
 `MICROPY_PY_AMIGA_SSL = 0` in `variants/minimal/mpconfigvariant.mk`
 correctly drops `amiga_ssl.c` and `modssl.c` from `SRC_C`, omits
 `-lamisslstubs` from the link, and excludes AmiSSL-related strings
 from the binary (3 occurrences in `standard`, 0 in `minimal`).
 
-### Variant sizes (post-Step-4 baseline)
+#### Variant sizes (post-Step-4 baseline)
 
 | Variant | Text bytes | Total binary |
 |---|---:|---:|
@@ -354,12 +520,11 @@ is unchanged from pre-Phase 28.
 
 ---
 
-## Step 6 — Docs + test wiring
+### Step 6 — Docs + test wiring
 
-### Deliverables
+#### Deliverables
 
-- `docs/amiga.md` Phase 28 status → ✅; add link to this plan
-  with `(see [step plan](phase28-ssl-plan.md))`.
+- `docs/amiga.md` Phase 28 status → ✅; add link to this page.
 - `docs/amiga-testing.md` — new "Step 4 — SSL tests" subsection
   under the Amiberry runner: requires AmiSSL v5 installed
   (`amisslmaster.library` reachable via LIBS:, e.g. via
@@ -371,7 +536,7 @@ is unchanged from pre-Phase 28.
   so the on-device runner has a deterministic endpoint that doesn't
   depend on the external internet.
 
-### Status — done
+#### Status — done
 
 - `docs/amiga.md` Phase 28 row flipped to ✅; section header updated
   with the verified-status sentence and a forward pointer here.
@@ -395,7 +560,7 @@ is unchanged from pre-Phase 28.
 
 ---
 
-## Cross-cutting concerns
+### Cross-cutting concerns
 
 - **Cleanup ordering.** AmiSSL holds `SocketBase`; closing
   `bsdsocket.library` before AmiSSL would leak or double-fault.
@@ -405,8 +570,7 @@ is unchanged from pre-Phase 28.
   verify callback, which doesn't need user code. If a future step
   exposes `set_verify_callback` we'll need the bebbo equivalent
   (`__attribute__((stkparm)) __saveds`) — verify at that point that
-  bebbo's calling convention attributes still work as Phase 28
-  documents.
+  bebbo's calling convention attributes still work as documented above.
 - **CA bundle distribution.** Don't ship one in the binary. Rely on
   `AmiSSL:certs/` (the c_rehash-style dir of hashed CAs the AmiSSL installer
   drops there) for the default trust store.
@@ -418,9 +582,9 @@ is unchanged from pre-Phase 28.
 
 ---
 
-## Out-of-scope items reaffirmed
+### Out-of-scope items reaffirmed
 
-The "Deliberately not doing" list from Phase 28 stands:
+The "Deliberately not doing" list from the design section stands:
 
 - Server-side TLS.
 - OpenSSL config-file integration.
@@ -429,3 +593,40 @@ The "Deliberately not doing" list from Phase 28 stands:
 
 If any of those become relevant later, they get their own
 follow-up issue.
+
+---
+
+## Files
+
+```
+ports/amiga/modssl.c       — module def, SSLContext, SSLSocket
+ports/amiga/amiga_ssl.c    — AmiSSL master open / init / cleanup
+ports/amiga/amiga_ssl.h    — shared prototypes + base pointers
+```
+
+Build / test tooling touched:
+
+```
+tools/amiga-fetch-amissl-sdk.sh   — fetch + cache the AmiSSL v5 SDK
+tools/amiga-build.sh              — mount the SDK cache into the container
+ports/amiga/Makefile              — link -lamisslstubs when SSL is enabled
+ports/amiga/mpconfigport.h        — MICROPY_PY_AMIGA_SSL gate
+ports/amiga/main.c                — amiga_ssl_open/close lifecycle
+.github/workflows/ports_amiga.yml — SDK fetch step in CI
+docs/amiga.md, docs/amiga-testing.md — Phase 28 status + SSL test notes
+```
+
+SDK ref:
+[`jens-maus/amissl:dist/README-SDK`](https://github.com/jens-maus/amissl/blob/master/dist/README-SDK).
+`Examples/httpget.c` and `Examples/https.c` are minimal working clients
+worth mirroring.
+
+## Status
+
+✅ Done. All six steps landed; end-to-end HTTPS GET against
+`www.python.org` verified under Amiberry on 2026-05-31 with full
+`CERT_REQUIRED` chain validation. The one open follow-up is the TLS 1.3
+modern-CDN close-after-handshake behaviour (Cloudflare / GitHub),
+reproduced with AmiSSL's own `s_client`, below the MicroPython layer,
+and tracked in [AmiSSL issue notes](Phase-28-amissl-issue) — not a
+Phase 28 blocker.

@@ -1,30 +1,115 @@
-# Phase 34 — Frozen `os` extensions + AmigaOS-aware `os.path` step plan
+# Phase 34 — Frozen `os` extensions + AmigaOS-aware `os.path`
 
-Companion to the Phase 34 design block in
-[Amiga port design](Amiga-port-design).
-That section answers *what* and *why*; this file is the
-*step-by-step ship plan* — how to chunk the work into landable PRs.
+> Part of the [Amiga port design log](Amiga-port-design#phase-status).
 
-Phase 34 closes the `os` / `os.path` gap that surfaces when comparing
-against OoZe1911's port. The C-side `os` module (registered as
-`MP_REGISTER_EXTENSIBLE_MODULE`) merges with a frozen `os.py` so the
-existing C entries stay live and the frozen file adds the rest:
+Closes the `os` / `os.path` gap that showed up when comparing our
+port to OoZe1911's. The C-side `os` module remains extensible
+(via `MP_REGISTER_EXTENSIBLE_MODULE`), and a frozen `os.py` /
+`_ospath.py` merges on top so the standard surface (`chdir` /
+`getcwd` / `listdir` / `mkdir` / `remove` / `rename` / `rmdir` /
+`stat` / `statvfs` / `getenv` / `putenv` / `unsetenv`) coexists
+with the new additions.
 
 ```python
 import os
+
 os.makedirs("Work:scripts/sub/dir", exist_ok=True)
 for root, dirs, files in os.walk("Work:"):
     print(root, len(files))
-os.chmod("DH0:foo", 0)
-mask = os.getprotect("DH0:foo")
+
+os.chmod("DH0:foo", 0)              # 0 = no denials -- grant R, W, E, D
+mask = os.getprotect("DH0:foo")     # raw fib_Protection ULONG
+print(mask & os.FIBF_DELETE)        # nonzero ⇒ delete is denied
 
 os.path.join("Work:", "scripts", "foo.py")   # 'Work:scripts/foo.py'
-os.path.abspath("foo.py")                    # uses cwd, volume-aware
-os.path.isabs("Sys:Prefs")                   # True
+os.path.abspath("foo.py")                    # uses cwd, volume aware
+os.path.isabs("Sys:Prefs")                   # True (':' anywhere)
 os.path.normpath("Work:scripts/../bin")      # 'Work:bin'
 ```
 
-## Phasing overview
+## Design and rationale
+
+### Surface
+
+`os.*` additions:
+
+| Call | Returns | Notes |
+|------|---------|-------|
+| `os.chmod(path, mask)` | `None` | `SetProtection` wrapper. Suppresses AmigaDOS auto-requesters. `OSError` (translated AmigaDOS errno) on failure. |
+| `os.getprotect(path)` | `int` | `Lock` + `Examine` + read `fib_Protection`. Returns the raw 32-bit mask; AND with `FIBF_*` to test bits. |
+| `os.makedirs(name, exist_ok=False)` | `None` | Recursive `mkdir`, volume-aware. The volume prefix itself isn't created. `EEXIST` family swallowed when `exist_ok=True`. |
+| `os.walk(top, topdown=True)` | generator | Yields `(dirpath, dirnames, filenames)` triples. Same shape as CPython; no `onerror` / `followlinks` (AmigaOS has no symlinks). |
+| `os.FIBF_READ / WRITE / EXECUTE / DELETE` | int | RWED bits. **Set bit ⇒ denied** (AmigaDOS inverted convention). |
+| `os.FIBF_ARCHIVE / PURE / SCRIPT / HOLD` | int | APSH bits. Set bit ⇒ asserted. |
+| `os.path` | module | The frozen `_ospath` module (volume-aware path helpers). |
+
+`os.path` (== `_ospath`) surface:
+
+| Call | Returns | Notes |
+|------|---------|-------|
+| `path.join(*parts)` | `str` | No separator after `:` (volume terminator); `/` between other components. A part containing `:` resets the join. |
+| `path.split(p)` | `(dir, base)` | Splits at the last `/` or `:`. `:` stays on the dirname side. |
+| `path.splitext(p)` | `(root, ext)` | Last `.` after the last separator. Leading `.` (dot-files) returns `("", p)` semantics on basename. |
+| `path.basename(p)` / `path.dirname(p)` | `str` | `split(p)[1]` / `split(p)[0]`. |
+| `path.isabs(p)` | `bool` | True if `p` contains any `:` (AmigaDOS treats `Work:`, `:foo`, `Sys:Prefs` all as absolute). |
+| `path.abspath(p)` | `str` | `p` if `isabs(p)`; else `join(getcwd(), p)` then `normpath`. |
+| `path.normpath(p)` | `str` | Collapses `.` / `..`; clamps at the volume boundary (`Work:..` stays `Work:`). |
+| `path.exists(p)` / `path.isfile(p)` / `path.isdir(p)` | `bool` | Wrap `os.stat`. False on any `OSError`. |
+
+### AmigaDOS protection-bit semantics
+
+The four RWED bits in `fib_Protection` are **inverted** relative to
+Unix:
+
+| Bit | Set means | Clear means |
+|-----|-----------|-------------|
+| `FIBF_READ` | read denied | read allowed |
+| `FIBF_WRITE` | write denied | write allowed |
+| `FIBF_EXECUTE` | execute denied | execute allowed |
+| `FIBF_DELETE` | delete denied | delete allowed |
+
+So `os.chmod(path, 0)` grants R, W, E, and D (nothing denied), and
+`os.chmod(path, os.FIBF_DELETE)` denies *only* delete.
+
+The APSH bits follow the conventional "set means yes":
+
+| Bit | Set means |
+|-----|-----------|
+| `FIBF_ARCHIVE` | file has been backed up since last change |
+| `FIBF_PURE` | binary is reentrant (can be made resident) |
+| `FIBF_SCRIPT` | file is a Shell script |
+| `FIBF_HOLD` | keep a pure module resident on first use |
+
+This matches the AmigaShell `Protect` command's encoding.
+
+### Out of scope
+
+- Posix mode → AmigaDOS bit translation for `chmod`. `rwx` and
+  `rwed` don't map cleanly; callers wanting cross-platform code
+  should branch on `sys.platform`.
+- `os.path.expanduser` (no `~` concept), `expandvars` (would have
+  to walk `dos.library GetVar` — separate phase if needed).
+- `os.walk` follow-symlinks / `onerror` callback. AmigaOS has no
+  symlinks and the on-error case is rare enough to wrap in user
+  code.
+- Full CPython `os.path` parity (`commonpath`, `relpath`,
+  `samefile`, `getmtime`, ...) — easy to add later if a real
+  call site needs them.
+- `os.environ` mapping interface — Phase 20's `getenv` / `putenv`
+  / `unsetenv` are enough for now.
+
+### Dependencies
+
+- `dos.library` `SetProtection` / `Lock` / `Examine` /
+  `UnLock` (V36+).
+
+## Implementation / step plan
+
+The C-side `os` module (registered as
+`MP_REGISTER_EXTENSIBLE_MODULE`) merges with a frozen `os.py` so the
+existing C entries stay live and the frozen file adds the rest.
+
+### Phasing overview
 
 ```
 Step 1: os.chmod + os.getprotect (C entries) + FIBF_* constants
@@ -45,9 +130,9 @@ Step 3 is paperwork.
 
 ---
 
-## Step 1 — `os.chmod` + `os.getprotect` + `FIBF_*` constants
+### Step 1 — `os.chmod` + `os.getprotect` + `FIBF_*` constants
 
-### Deliverables
+#### Deliverables
 
 - Two C functions in `ports/amiga/modosamiga.c`:
   ```c
@@ -75,7 +160,7 @@ Step 3 is paperwork.
     `os.FIBF_SCRIPT`, `os.FIBF_HOLD` (the NDK ships `HOLD`, not
     `HIDDEN`; the plan was wrong here).
 
-### Bit semantics caveat
+#### Bit semantics caveat
 
 AmigaDOS protection flags are *inverted* for the four classic
 RWED bits — a *set* bit means "denied", a *clear* bit means
@@ -88,7 +173,7 @@ Document the inversion in the module docstring so callers aren't
 surprised; this is the same convention `Protect` from the
 AmigaShell uses.
 
-### Verification
+#### Verification
 
 REPL on target:
 
@@ -106,11 +191,11 @@ through `mp:` volumes, so the call paths are testable.
 
 ---
 
-## Step 2 — Frozen `os.py` + `_ospath.py`
+### Step 2 — Frozen `os.py` + `_ospath.py`
 
-### Deliverables
+#### Deliverables
 
-#### `ports/amiga/modules/os.py`
+##### `ports/amiga/modules/os.py`
 
 ```python
 # Frozen extension for the C-side `os` module. The C entries
@@ -143,7 +228,7 @@ filenames)` triples, `topdown` ordering preserved. AmigaOS paths
 join correctly when the parent ends with `:` (no extra `/`) vs
 when it ends with anything else.
 
-#### `ports/amiga/modules/_ospath.py`
+##### `ports/amiga/modules/_ospath.py`
 
 Pure-Python helpers. Volume-aware policy: the first `:` in a path
 is the volume terminator (`Sys:Prefs/Workbench`); subsequent `/`
@@ -168,7 +253,7 @@ Functions:
   the volume boundary (`Work:..` is meaningless and stays as-is).
 - `exists`, `isfile`, `isdir` — wrap `stat()`.
 
-### Verification
+#### Verification
 
 ```python
 >>> os.path.join("Work:", "scripts", "foo.py")
@@ -188,9 +273,9 @@ False
 
 ---
 
-## Step 3 — Docs + tests
+### Step 3 — Docs + tests
 
-### Deliverables
+#### Deliverables
 
 - `docs/amiga.md` Phase 34 status → ✅; section gains the
   full surface matrix (which calls / which module / what they
@@ -207,7 +292,7 @@ False
 
 ---
 
-## Cross-cutting concerns
+### Cross-cutting concerns
 
 - **Volume-vs-directory separator policy.** `:` terminates the
   volume *once* per path; `/` separates directories after that.
@@ -230,7 +315,7 @@ False
 
 ---
 
-## Out-of-scope items reaffirmed
+### Out-of-scope items reaffirmed
 
 - Posix mode translation for `chmod` — ambiguous, see above.
 - `os.path.expanduser` / `expandvars` — AmigaOS uses
@@ -242,3 +327,19 @@ False
   needs them.
 - `os.environ` mapping interface — Phase 20's `getenv` / `putenv`
   / `unsetenv` are enough for now.
+
+## Files
+
+```
+ports/amiga/modosamiga.c                — chmod + getprotect + FIBF_*
+ports/amiga/modules/os.py               — frozen extension (makedirs,
+                                          walk, _osamiga re-exports,
+                                          import _ospath as path)
+ports/amiga/modules/_ospath.py          — AmigaOS-aware path helpers
+tests/ports/amiga/test_os_smoke.py      — vamos smoke + RAM: round trip
+docs/amiga.md                           — Phase 34 status + surface matrix
+docs/amiga-testing.md                   — os / os.path subsection
+```
+
+Variants: all three. ~5 KB text per variant (1 KB C + 4 KB frozen
+Python bytecode).
