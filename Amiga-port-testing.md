@@ -171,7 +171,7 @@ gaps:
 | `extmod/ssl_sslcontext.py`       | FAIL | **PASS** | needed real AmiSSL |
 | `extmod/ssl_sslcontext_verify_mode.py` | FAIL | **PASS** | needed real AmiSSL |
 | `extmod/select_poll_basic.py`    | FAIL | FAIL | genuine: no `select()`/`poll()` on the port |
-| `extmod/time_res.py`             | FAIL | FAIL→**Amiberry-FPU artifact** | `time.time()` froze: Amiberry's "host (64-bit)" FPU emulation truncated `mathieeedoubbas` to single precision. **Passes with the FPU disabled** (or a correct FPU mode) -- not a port bug. See note below. |
+| `extmod/time_res.py`             | FAIL | FAIL→**Amiberry-FPU artifact** | `time.time()` froze: with an FPU present, Amiberry rounds `mathieeedoubbas` to single precision (identical under host-64/host-80/softfloat-80). **Passes with the FPU disabled** -- not a port bug. See note below. |
 | `extmod/ssl_basic.py`            | FAIL | FAIL | genuine: AmiSSL API gap |
 | `extmod/ssl_ioctl.py`            | FAIL | FAIL | genuine: AmiSSL API gap |
 | `extmod/ssl_keycert.py`          | FAIL | FAIL | genuine: AmiSSL API gap |
@@ -187,17 +187,26 @@ native/viper + `select_poll_basic` + 3 AmiSSL
 
 **`time_res.py` is an Amiberry FPU-emulation artifact (2026-06-20), not a
 port bug.** It failed because `time.time()` was frozen: the value collapsed
-to ~128 s granularity. Root cause is **Amiberry's FPU emulation in "host
-(64-bit)" mode truncating `mathieeedoubbas` results to single (~24-bit)
-precision** -- so every `time.time()` (epoch seconds ~1.78e9) quantised to
-the same double. Confirmed by toggling the emulated FPU: with the FPU on,
-`0.1+0.2 = 0.3000000296517632` and consecutive seconds collapse (`time_res`
-FAIL); with the FPU **disabled**, the AmigaOS *software* `mathieeedoubbas`
-is full double precision, `time.time()` advances, and **`time_res` PASSES**.
-`time_time_ns()` (integer path) was always fine. The port needs no change;
-on an Amiberry config with an FPU, use a non-truncating FPU mode (disable
-the FPU, or set the FPU emulation to 80-bit / softfloat) for correct
-`double`. (The residual ~1-2 ulp imprecision -- e.g. `0.1+0.2` ending
+to ~128 s granularity. Root cause is **Amiberry's FPU emulation rounding
+`mathieeedoubbas` results to single (~24-bit) precision whenever an FPU is
+present** -- so every `time.time()` (epoch seconds ~1.78e9) quantised to the
+same double. The loss tracks FPU *presence*, not the emulation mode: with
+the FPU on, `0.1+0.2 = 0.3000000296517632` and consecutive seconds collapse
+(`time_res` FAIL) **byte-for-byte identically across host-64-bit, host-80-bit
+AND softfloat-80-bit** (the FPU-mode selector makes no difference, on this
+Apple-Silicon host at least). With the FPU **disabled**, the AmigaOS
+*software* `mathieeedoubbas` is full double precision, `time.time()`
+advances, and **`time_res` PASSES**. `time_time_ns()` (integer path) was
+always fine.
+
+The likely mechanism: when an FPU is present AmigaOS installs an FPU-using
+`mathieeedoubbas` at boot, and under Amiberry that path rounds to single
+regardless of the FPU mode (smells like the FPCR rounding-precision field
+being honoured as single) -- an Amiberry/AmigaOS-on-macOS matter, not the
+port. The port needs **no change**; for float-accurate testing of the
+soft-float `standard` variant (which targets no-FPU machines anyway), use a
+**no-FPU Amiberry config** -- the only configuration confirmed full-precision
+here. (The residual ~1-2 ulp imprecision -- e.g. `0.1+0.2` ending
 `...98` rather than `...04` -- is the separate, pre-existing bebbo
 soft-float precision tax that also causes `float_format_accuracy` /
 `float_parse`; present under vamos too.)
@@ -247,7 +256,7 @@ section above).
 | `extmod/ssl_basic.py`, `ssl_ioctl.py`, `ssl_keycert.py` | AmiSSL ships a subset of the OpenSSL API surface. (`ssl_sslcontext.py` and `ssl_sslcontext_verify_mode.py` were in this bucket but **pass on Amiberry** as of 2026-06-20 — they only failed because vamos has no AmiSSL.) Remaining suspects: certificate-format combinations and ioctl flag mappings. | Triage each `.py.out` vs `.py.exp` in `tests/results/` to attribute the divergence to either a real AmiSSL API gap (file an issue upstream / wrap with stubs) or a port-side wrapper bug in `ports/amiga/modssl.c`. |
 | ~~`extmod/socket_tcp_basic.py`, `socket_badconstructor.py`, `socket_fileno.py`~~ | vamos's `bsdsocket.library` stub is incomplete. | **Resolved 2026-06-20: all three PASS on Amiberry** against a real `bsdsocket.library`. vamos-only failures; no port work needed. |
 | `extmod/select_poll_basic.py` | The port doesn't expose `select()` / `poll()` over bsdsocket. | **Confirmed 2026-06-20: still FAILS on Amiberry** → genuine gap (not just a vamos limitation). Real TODO if select/poll support is wanted. |
-| ~~`extmod/time_res.py`~~ | `time.time()` was frozen. | **Resolved 2026-06-20 — Amiberry FPU-emulation artifact, not a port bug.** "host (64-bit)" FPU mode truncated `mathieeedoubbas` to single precision, collapsing `time.time()`. Passes with the FPU disabled (software `mathieeedoubbas` = full double) or a non-truncating FPU mode. `time_ms_us.py`/`time_time_ns.py` also pass on Amiberry (they only failed on vamos's ~10 ms clock quantum). |
+| ~~`extmod/time_res.py`~~ | `time.time()` was frozen. | **Resolved 2026-06-20 — Amiberry FPU-emulation artifact, not a port bug.** With an FPU present, Amiberry rounds `mathieeedoubbas` to single precision (byte-identical across host-64/host-80/softfloat-80 — the FPU-mode selector has no effect on this Apple-Silicon host), collapsing `time.time()`. Passes with the FPU **disabled** (software `mathieeedoubbas` = full double). `time_ms_us.py`/`time_time_ns.py` also pass on Amiberry (they only failed on vamos's ~10 ms clock quantum). |
 | `import/import_file.py` | **FIXED 2026-06-20** (vamos + on-device). The absolute-`__file__` half is resolved: `main.c` now leaves `sys.path[0]` as `""` for a basename script instead of the absolute `NameFromLock` cwd, so `import1b.__file__` is the relative `import1b.py` matching CPython/unix. All 30 `import/` tests pass under vamos. | Over `run-tests.py -t` the test still raises `ImportError` — the board harness ships no sibling modules (test source sent plain in `emit=bytecode`), so `import import1b` isn't on the target's `sys.path`. Generic board limitation, not a port bug; nothing further to do unless `-t` gains sibling-shipping. |
 | `extmod/vfs_userfs.py` | The test mounts a Python-defined VFS at `/`, which collides with the port's built-in `VfsAmiga` already mounted at `/` by `main.c`. | Either skip this test for the Amiga port, or rework `vfs_amiga.c` to permit a runtime unmount of the default root so userfs can take over. The first is the pragmatic answer. |
 | `extmod/platform_basic.py` | Port reports `sys.platform = "amiga"`; the test's expected-platforms list doesn't include it. | Decide whether to upstream "amiga" into `extmod/modplatform.c` (preferred), or carry a downstream `.py.exp` override (`tests/extmod/platform_basic.py.exp.amiga` or similar). |
