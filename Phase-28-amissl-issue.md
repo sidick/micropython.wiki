@@ -206,3 +206,21 @@ too (i.e. make the fd path the exception, not the default) would likely
 cut the intermittent broken-pipe failures — and may also sidestep the
 Cloudflare close, since we control the read/close sequencing rather than
 leaving it to `SSL_set_fd`'s socket I/O.
+
+### Done 2026-06-21 — fd path removed; one BIO transport
+
+`modssl.c` now drives every TLS socket through the memory-BIO stream
+path; the `SSL_set_fd` fd path is gone. `urequests` (blocking,
+`CERT_REQUIRED` + `set_default_verify_paths`) verified live on Amiberry:
+a single GET to `https://www.python.org/` returns 200 / 52085 bytes, and
+**3/3 single-request-per-process runs succeeded** — reliable now.
+
+The remaining flakiness is *not* the transport. Issuing **several
+requests inside one process** still fails after the first (EIO / EINVAL),
+and a `CERT_NONE` asyncio client hitting the same hosts back-to-back
+succeeds where a `CERT_REQUIRED` `urequests` loop fails on either
+transport. So the cost/leak is in the per-request `SSLContext` +
+`set_default_verify_paths()` (a fresh CA store loaded and not freed until
+GC piles up). Real fix lives in `urequests`: reuse one `SSLContext`
+across requests, or force a GC between them — tracked separately from
+this AmiSSL handshake issue.
