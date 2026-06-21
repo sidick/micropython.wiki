@@ -202,25 +202,35 @@ gets a broken pipe before completing. The stream path pumps ciphertext
 itself with proper `EAGAIN` handling, so it tolerates the slowness.
 
 Lead: routing the blocking `urequests` client through the stream path
-too (i.e. make the fd path the exception, not the default) would likely
-cut the intermittent broken-pipe failures — and may also sidestep the
-Cloudflare close, since we control the read/close sequencing rather than
-leaving it to `SSL_set_fd`'s socket I/O.
+too (i.e. make the fd path the exception, not the default) cuts the
+broken-pipe failures, since we control the read/close sequencing rather
+than leaving it to `SSL_set_fd`'s socket I/O.
 
 ### Done 2026-06-21 — fd path removed; one BIO transport
 
 `modssl.c` now drives every TLS socket through the memory-BIO stream
 path; the `SSL_set_fd` fd path is gone. `urequests` (blocking,
 `CERT_REQUIRED` + `set_default_verify_paths`) verified live on Amiberry:
-a single GET to `https://www.python.org/` returns 200 / 52085 bytes, and
-**3/3 single-request-per-process runs succeeded** — reliable now.
+GETs to `https://www.python.org/` are reliable — single requests and
+repeated requests in one process both succeed (200 / ~52 KB).
 
-The remaining flakiness is *not* the transport. Issuing **several
-requests inside one process** still fails after the first (EIO / EINVAL),
-and a `CERT_NONE` asyncio client hitting the same hosts back-to-back
-succeeds where a `CERT_REQUIRED` `urequests` loop fails on either
-transport. So the cost/leak is in the per-request `SSLContext` +
-`set_default_verify_paths()` (a fresh CA store loaded and not freed until
-GC piles up). Real fix lives in `urequests`: reuse one `SSLContext`
-across requests, or force a GC between them — tracked separately from
-this AmiSSL handshake issue.
+`urequests` also now (a) reuses one module-level `SSLContext` instead of
+rebuilding it per request, and (b) closes the socket on any
+connect/handshake/exchange failure instead of leaking it.
+
+### Not CDN, not the handshake — a post-handshake server reset
+
+Earlier notes pinned this on Cloudflare/CDN fingerprinting; that was a
+red herring. With a traceback the failure is clearer: against a server
+like `example.com`, AmiSSL **completes the TLS handshake fine**, then the
+*request/response exchange* fails with `EIO` (a connection reset by the
+server) — `urequests.py:320`, well past `wrap_socket`. So it's a
+server-specific behaviour during the encrypted exchange, not a CDN trait
+and not a handshake-fingerprint rejection.
+
+A reset like this used to poison the next request in the same process
+(it would fail with EIO/EINVAL); closing the socket on failure lets the
+following request recover (`python.org`-after-`example.com` succeeds),
+though recovery isn't yet 100% across runs. Remaining work is on the
+AmiSSL side — why these servers reset mid-exchange, and why the reset
+occasionally still disturbs the next connection.
