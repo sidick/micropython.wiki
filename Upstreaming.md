@@ -39,7 +39,7 @@ Ordered by impact.
 | 3 | Curate the commit history (252 commits → small logical set) | ☐ |
 | 4 | Remove the `sync_upstream.yml` fork-maintenance workflow from the PR | ✅ |
 | 5 | Open a pre-submission Discussion + state a long-term maintenance commitment | ☐ |
-| 6 | Run `codeformat.py` (uncrustify 0.71/0.72) and `ruff format`/`check`, and say so | ☐ |
+| 6 | Run `codeformat.py` (uncrustify 0.71/0.72) and `ruff format`/`check`, and say so | ✅ |
 | 7 | `emit68k.c` → `emitn68k.c` (match `emitn<arch>.c` naming) | ✅ |
 | 8 | Key the native-emitter endianness fixes on `MP_ENDIANNESS_BIG`, not `N_68K` | ✅ |
 | 9 | Move the 68k NLR implementation into `py/` + `py.mk` (where every other arch lives) | ✅ |
@@ -127,3 +127,18 @@ Work done so far on this branch (commit hashes are on `amiga-port`):
   variants and the unix port build cleanly; native/viper/NLR smoke tests
   pass.
 - `301fe33` — **Remove `sync_upstream.yml`** fork-maintenance workflow.
+- `8f68627` — **Apply `codeformat.py` + `ruff format`** (uncrustify fixes
+  in `py/asm68k.h` and `main.c`; ruff reflow of three examples and a smoke
+  test). `codeformat.py` is now idempotent on the port.
+- `1163c0d` — **Fix codespell findings**: rename `te` → `tenc` in
+  `urequests.py`, and skip the auto-generated `ports/amiga/modules/_amiga_*.py`
+  tables (API names like `DoubleClick` collide with the dictionary).
+
+### Linter status (snapshot)
+
+All three repo-wide linters that gate upstream PRs pass on the port:
+
+- `ruff check` (lint) — clean.
+- `ruff format --check` — clean.
+- `tools/codeformat.py -c` (uncrustify + `fixup_c`) — clean and idempotent.
+- `codespell` (2.4.1, CI-style invocation) — clean.
