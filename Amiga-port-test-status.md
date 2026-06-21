@@ -161,7 +161,8 @@ The full upstream `extmod/ssl_*` suite now passes on real Amiberry
 | `extmod/ssl_sslcontext_verify_mode2.py` | Exposed `ssl.OPENSSL_VERSION` so the test runs instead of skipping |
 | `extmod/ssl_keycert_pkcs8.py` | Now skips cleanly (mbedTLS-only PKCS#8 gate) |
 | `extmod/select_poll_basic.py`, `select_ipoll.py` | `select.poll()`/`select()` over bsdsocket: socket `MP_STREAM_POLL` ioctl backed by a zero-timeout `WaitSelect()` (`modsocket.c`); `MICROPY_INTERNAL_WFE` sleeps in short slices so idle poll-waits don't busy-spin (`mphalport.c`) |
-| `asyncio` (was disabled) | Enabled `MICROPY_PY_ASYNCIO` + `MICROPY_ENABLE_SCHEDULER`, froze the asyncio package. Event loop runs off `time.ticks_*` + `select.poll().ipoll()`. Verified live on Amiberry: core loop (`test_asyncio_smoke`) and `asyncio.open_connection` plain-TCP HTTP GET (`HTTP/1.1 200 OK`). TLS streams pending the SSL-socket poll hookup. |
+| `asyncio` (was disabled) | Enabled `MICROPY_PY_ASYNCIO` + `MICROPY_ENABLE_SCHEDULER`, froze the asyncio package. Event loop runs off `time.ticks_*` + `select.poll().ipoll()`. Verified live on Amiberry: core loop (`test_asyncio_smoke`) and `asyncio.open_connection` plain-TCP HTTP GET (`HTTP/1.1 200 OK`). |
+| `asyncio` over TLS | `SSLContext.wrap_socket(do_handshake_on_connect=False)` now routes non-blocking clients through the memory-BIO stream path (poll-aware) instead of the fd path, so a TLS `SSLSocket` is pollable. Verified live: `asyncio.open_connection(host, 443, ssl=True)` HTTPS GET to www.python.org (52 KB) and example.com (`HTTP/1.1 200 OK`). The blocking fd path (urequests) is unchanged. |
 
 ## Recently fixed (2026-06-20)
 

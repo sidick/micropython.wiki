@@ -189,3 +189,20 @@ Alternatively, the close could be in response to a specific
 post-handshake message — a NewSessionTicket the client doesn't ACK
 properly, a KeyUpdate, or a handshake completion alert AmiSSL
 doesn't emit in the way modern OpenSSL does.
+
+### Update 2026-06-21 — the BIO stream path is more resilient
+
+When asyncio-over-TLS landed, the non-blocking memory-BIO **stream
+path** (the one built for `ssl_poll`) succeeded on HTTPS GETs to both
+`www.python.org` (52 KB body) and `example.com` where the blocking
+**fd path** (`SSL_set_fd`, used by `urequests`) failed in the same
+session with `OSError(5)` / "Broken pipe". The fd path relies on a
+single blocking `SSL_connect`; under the Amiga's slow handshakes that
+gets a broken pipe before completing. The stream path pumps ciphertext
+itself with proper `EAGAIN` handling, so it tolerates the slowness.
+
+Lead: routing the blocking `urequests` client through the stream path
+too (i.e. make the fd path the exception, not the default) would likely
+cut the intermittent broken-pipe failures — and may also sidestep the
+Cloudflare close, since we control the read/close sequencing rather than
+leaving it to `SSL_set_fd`'s socket I/O.
