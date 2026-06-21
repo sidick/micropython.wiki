@@ -36,7 +36,7 @@ Ordered by impact.
 |---|------|:------:|
 | 1 | Split the core `py/` native-emitter changes into a **separate PR** from the port ([plan](#native-emitter-split-plan-item-1)) | ◐ |
 | 2 | Drop the `modjson.c` fork; use upstream `extmod/modjson.c` | ✅ |
-| 3 | Curate the commit history (260 commits → small logical set) ([plan](#history-curation-plan-item-3)) | ◐ |
+| 3 | Curate the commit history (260 commits → 8, on `amiga-port-clean`) ([plan](#history-curation-plan-item-3)) | ✅ |
 | 4 | Remove the `sync_upstream.yml` fork-maintenance workflow from the PR | ✅ |
 | 5 | Open a pre-submission Discussion + state a long-term maintenance commitment | ☐ |
 | 6 | Run `codeformat.py` (uncrustify 0.71/0.72) and `ruff format`/`check`, and say so | ✅ |
@@ -220,6 +220,23 @@ across 114 files):
 
 This drops the merges, the deleted-docs churn, the path rename, and the
 fixups automatically, and yields linear history by construction.
+
+### Result (built 2026-06-21)
+
+`amiga-port-clean` built from `upstream/master` — **8 linear commits, 0
+merges**, and the correctness gate passes (`git diff amiga-port
+amiga-port-clean` is empty: byte-identical). The PR1/PR2 boundary is real:
+
+- **PR 1** = commits 1–5 (port, tooling, tests, examples, CI). At the PR1
+  tip, `py/` has **zero** changes vs upstream and `MICROPY_EMIT_68K (0)`
+  — i.e. bytecode-only. This content matches the verified
+  `proto-pr1-no-native` prototype (all three variants build, 30/30 tests).
+- **PR 2** = commits 6–8 (asm68k backend; native emitter + register NLR;
+  port enable + emitter tests) — the 12 `py/` files, +1347 lines.
+
+Branch is local (not pushed). To submit: push `amiga-port-clean`, open
+PR 1 from commit 5, then PR 2 stacked on it. Keep the messy `amiga-port`
+as an archive until both land.
 
 ### Proposed logical commits
 
