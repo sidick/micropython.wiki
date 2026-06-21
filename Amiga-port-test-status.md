@@ -123,8 +123,16 @@ or a harness artifact, not a port regression** — confirmed individually:
   self-skip because the features were off) but can't complete there: the
   asyncio event loop needs an advancing `ticks_ms` (vamos's E-clock is
   static), `ssl` needs AmiSSL, `socket`/`select` need `bsdsocket`, and
-  the `time_*` tests need a real clock. All of these **pass on Amiberry**
-  (see the smoke-test rows and the SSL/asyncio fixes above).
+  the `time_*` tests need a real clock. **Re-run on Amiberry (2026-06-21):
+  43 of these 46 tests pass** — all ssl ×7, socket ×3, select ×1, time ×2,
+  `ringio_async`, and 29 of 32 asyncio tests. The 3 that fail
+  (`asyncio_gather_notimpl`, `asyncio_wait_for`, `asyncio_fair`) are
+  timing-sensitive task-ordering tests: the functionality works (gather
+  raises, `wait_for` cancels, scheduling is fair) but the exact
+  cooperative interleaving / iteration count differs from the reference
+  `.exp` — same class as the other timing-dependent diffs, not a port
+  bug. (`asyncio_fair` has no `.exp` and is diffed against CPython, whose
+  asyncio scheduler differs from MicroPython's regardless.)
 - **† `run-tests.py` harness / vamos-path artifacts.** `argv.py`,
   `import_file.py`, `sys_path.py` depend on `sys.argv` / `__file__` /
   cwd matching the host invocation, which the vamos wrapper doesn't
