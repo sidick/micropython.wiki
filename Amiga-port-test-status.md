@@ -12,7 +12,7 @@ gated/stubbed on this host so full coverage needs the other path · ✗ fails
 
 ## Port-local smoke tests (`tests/ports/amiga/`)
 
-32 targeted smoke tests. All pass under vamos on the `standard` variant;
+33 targeted smoke tests. All pass under vamos on the `standard` variant;
 the ◐ rows run cleanly but only fully exercise their live surface on
 Amiberry / real hardware (the test files accept either the vamos-stub or
 live-success path, so the same file is portable to the Amiberry rig).
@@ -72,6 +72,7 @@ no live `SystemTagList` command run / no `icon.library` + Workbench state.
 | `test_select_smoke.py` | `select.poll()` surface + live `WaitSelect`-backed readiness / `POLLNVAL` over a socket | ◐ | ✅ |
 | `test_ssl_smoke.py` | `ssl.SSLContext` surface (constants; live handshake needs AmiSSL) | ◐ | ✅ |
 | `test_urequests_smoke.py` | Frozen `urequests` — `_parse_url`/`_quote`/`_urlencode`/verbs/`Response` (live fetch needs HW) | ✅ | ✅ |
+| `test_asyncio_smoke.py` | asyncio event loop — tasks/`sleep`/`gather`/`Event`/`Lock`/`wait_for` (vamos has no advancing clock, so the loop only runs live) | ◐ | ✅ |
 
 ### extmod opt-ins (Phase 39)
 
@@ -160,6 +161,7 @@ The full upstream `extmod/ssl_*` suite now passes on real Amiberry
 | `extmod/ssl_sslcontext_verify_mode2.py` | Exposed `ssl.OPENSSL_VERSION` so the test runs instead of skipping |
 | `extmod/ssl_keycert_pkcs8.py` | Now skips cleanly (mbedTLS-only PKCS#8 gate) |
 | `extmod/select_poll_basic.py`, `select_ipoll.py` | `select.poll()`/`select()` over bsdsocket: socket `MP_STREAM_POLL` ioctl backed by a zero-timeout `WaitSelect()` (`modsocket.c`); `MICROPY_INTERNAL_WFE` sleeps in short slices so idle poll-waits don't busy-spin (`mphalport.c`) |
+| `asyncio` (was disabled) | Enabled `MICROPY_PY_ASYNCIO` + `MICROPY_ENABLE_SCHEDULER`, froze the asyncio package. Event loop runs off `time.ticks_*` + `select.poll().ipoll()`. Verified live on Amiberry: core loop (`test_asyncio_smoke`) and `asyncio.open_connection` plain-TCP HTTP GET (`HTTP/1.1 200 OK`). TLS streams pending the SSL-socket poll hookup. |
 
 ## Recently fixed (2026-06-20)
 
