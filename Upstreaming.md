@@ -37,7 +37,7 @@ Ordered by impact.
 | 1 | Split the core `py/` native-emitter changes into a **separate PR** from the port | ☐ |
 | 2 | Drop the `modjson.c` fork; use upstream `extmod/modjson.c` | ✅ |
 | 3 | Curate the commit history (252 commits → small logical set) | ☐ |
-| 4 | Remove the `sync_upstream.yml` fork-maintenance workflow from the PR | ☐ |
+| 4 | Remove the `sync_upstream.yml` fork-maintenance workflow from the PR | ✅ |
 | 5 | Open a pre-submission Discussion + state a long-term maintenance commitment | ☐ |
 | 6 | Run `codeformat.py` (uncrustify 0.71/0.72) and `ruff format`/`check`, and say so | ☐ |
 | 7 | `emit68k.c` → `emitn68k.c` (match `emitn<arch>.c` naming) | ✅ |
@@ -60,8 +60,8 @@ that split trivial.
 commits. Rebase the 252-commit branch into a coherent set (roughly: core
 `py/` changes; the port; tests; examples; CI; docs).
 
-**4 — `sync_upstream.yml`.** Fork-maintenance only; must not appear in the
-PR. Keep `ports_amiga.yml` (good that CI exists) but expect it to be
+**4 — `sync_upstream.yml`.** ✅ Removed. It was fork-maintenance only.
+`ports_amiga.yml` (the port build CI) is retained, but expect it to be
 adapted to upstream CI conventions and a toolchain story they will host.
 
 **5 — Discuss first.** A new port is a long-term maintenance commitment
@@ -126,3 +126,4 @@ Work done so far on this branch (commit hashes are on `amiga-port`):
   (`nlr68k.S`, `nlr68k_jump.c`) into `py/` + `py.mk`**. Both amiga
   variants and the unix port build cleanly; native/viper/NLR smoke tests
   pass.
+- `301fe33` — **Remove `sync_upstream.yml`** fork-maintenance workflow.
