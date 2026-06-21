@@ -12,7 +12,7 @@ gated/stubbed on this host so full coverage needs the other path · ✗ fails
 
 ## Port-local smoke tests (`tests/ports/amiga/`)
 
-31 targeted smoke tests. All pass under vamos on the `standard` variant;
+32 targeted smoke tests. All pass under vamos on the `standard` variant;
 the ◐ rows run cleanly but only fully exercise their live surface on
 Amiberry / real hardware (the test files accept either the vamos-stub or
 live-success path, so the same file is portable to the Amiberry rig).
@@ -69,6 +69,7 @@ no live `SystemTagList` command run / no `icon.library` + Workbench state.
 | Test | Covers | vamos | Amiberry |
 |------|--------|:-----:|:--------:|
 | `test_socket_smoke.py` | `socket` surface (constants; live I/O needs `bsdsocket.library`) | ◐ | ✅ |
+| `test_select_smoke.py` | `select.poll()` surface + live `WaitSelect`-backed readiness / `POLLNVAL` over a socket | ◐ | ✅ |
 | `test_ssl_smoke.py` | `ssl.SSLContext` surface (constants; live handshake needs AmiSSL) | ◐ | ✅ |
 | `test_urequests_smoke.py` | Frozen `urequests` — `_parse_url`/`_quote`/`_urlencode`/verbs/`Response` (live fetch needs HW) | ✅ | ✅ |
 
@@ -125,7 +126,6 @@ Verified on Amiberry 2026-06-20 — these still fail against real Kickstart
 
 | Test(s) | Cause | Next step |
 |---------|-------|-----------|
-| `extmod/select_poll_basic.py`, `select_ipoll.py` | Port doesn't expose `select()`/`poll()` over bsdsocket | Real TODO if select/poll is wanted |
 | `extmod/vfs_userfs.py` | Test mounts a Python VFS at `/`, colliding with the built-in `VfsAmiga` | Skip for this port (pragmatic), or allow runtime unmount of root |
 | `extmod/platform_basic.py` | `sys.platform == "amiga"` not in the test's expected list | Upstream "amiga" into `extmod/modplatform.c`, or carry a downstream `.exp` |
 
@@ -159,6 +159,7 @@ The full upstream `extmod/ssl_*` suite now passes on real Amiberry
 | `extmod/ssl_poll.py` | Non-blocking, poll-driven BIO-pair stream path (`poll_mask`/`last_error`/`SSL_pending`); single-write flights; `SSL_write` flush; security level 0 for the 1024-bit test key |
 | `extmod/ssl_sslcontext_verify_mode2.py` | Exposed `ssl.OPENSSL_VERSION` so the test runs instead of skipping |
 | `extmod/ssl_keycert_pkcs8.py` | Now skips cleanly (mbedTLS-only PKCS#8 gate) |
+| `extmod/select_poll_basic.py`, `select_ipoll.py` | `select.poll()`/`select()` over bsdsocket: socket `MP_STREAM_POLL` ioctl backed by a zero-timeout `WaitSelect()` (`modsocket.c`); `MICROPY_INTERNAL_WFE` sleeps in short slices so idle poll-waits don't busy-spin (`mphalport.c`) |
 
 ## Recently fixed (2026-06-20)
 
