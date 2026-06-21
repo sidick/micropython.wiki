@@ -36,7 +36,7 @@ Ordered by impact.
 |---|------|:------:|
 | 1 | Split the core `py/` native-emitter changes into a **separate PR** from the port ([plan](#native-emitter-split-plan-item-1)) | ◐ |
 | 2 | Drop the `modjson.c` fork; use upstream `extmod/modjson.c` | ✅ |
-| 3 | Curate the commit history (252 commits → small logical set) | ☐ |
+| 3 | Curate the commit history (260 commits → small logical set) ([plan](#history-curation-plan-item-3)) | ◐ |
 | 4 | Remove the `sync_upstream.yml` fork-maintenance workflow from the PR | ✅ |
 | 5 | Open a pre-submission Discussion + state a long-term maintenance commitment | ☐ |
 | 6 | Run `codeformat.py` (uncrustify 0.71/0.72) and `ruff format`/`check`, and say so | ✅ |
@@ -178,6 +178,79 @@ PR. Do that rebase first, then carve PR 1 (port, no `py/`) and PR 2
 (`py/` backend + enable) off the curated tree. The emitter changes are
 isolated enough that PR 2's content = the five new `py/` files + the listed
 hunks + the port's native-enable lines; PR 1 = everything else.
+
+## History curation plan (item #3)
+
+### Scope finding: there is no "rebase", only curation
+
+Measured 2026-06-21: the branch base (`5770cede`) is the **same commit** as
+the real upstream `micropython/micropython` master — **zero upstream commits
+to catch up to**. So "rebase onto master" is currently a no-op for conflicts.
+The work is entirely **history curation** of our 260 commits.
+
+(At actual-PR time upstream will have moved; a `git rebase upstream/master`
+refresh will be needed then, but the additive nature of the change — +22,225
+/ −3 lines, almost all new files — makes conflicts unlikely.)
+
+### Why an interactive rebase is the wrong tool
+
+The 260-commit history is not worth replaying:
+
+- **12 merge commits** (`Merge branch 'micropython:master'...`) — linear
+  history is required upstream; these must disappear.
+- **~52 `docs/amiga*` / `phase*` commits** for files that **no longer
+  exist** in the tree (the design log moved to this wiki — 0 tracked in
+  HEAD). Pure churn.
+- The test path was **renamed mid-history** (`tests/amiga/` →
+  `tests/ports/amiga/`); only the final path (35 files) survives.
+- 16 fixup-style commits (`fix`, `again`, `revert`, ...).
+
+### Recommended method: squash to fresh history
+
+Rather than `rebase -i` over 260 commits, rebuild clean history from the
+final tree (the journey has no upstream value; the destination is +22,225/−3
+across 114 files):
+
+1. `git checkout -b amiga-port-clean upstream/master`
+2. Lay down the final tree as a small logical commit series (below), using
+   `git checkout amiga-port -- <paths>` per commit.
+3. **Correctness gate:** `git diff amiga-port amiga-port-clean` must be
+   empty — the curated tree is byte-identical to today's branch.
+4. Then carve PR 1 / PR 2 per the [split plan](#native-emitter-split-plan-item-1).
+
+This drops the merges, the deleted-docs churn, the path rename, and the
+fixups automatically, and yields linear history by construction.
+
+### Proposed logical commits
+
+**PR 1 — port (bytecode-only), ~9 commits:**
+
+1. `ports/amiga: Add port skeleton (Makefile, config, main, mphal, variants).`
+2. `ports/amiga: Add AmigaDOS VFS plus os and os.path.`
+3. `ports/amiga: Add the amiga module (library proxy, intuition, asl, icon, catalog, rexx, volumes).`
+4. `ports/amiga: Add networking (bsdsocket, select, asyncio).`
+5. `ports/amiga: Add TLS via AmiSSL.`
+6. `ports/amiga: Add frozen modules and generated AmigaOS tables.`
+7. `ports/amiga: Add timing, REPL history, env vars, stdio.`
+8. `tools: Add Amiga build, codegen, and test tooling.`
+9. `ports/amiga: Add tests, examples, CI workflow, and README.`
+
+**PR 2 — native emitter (stacked), ~4 commits:**
+
+1. `py/asm68k: Add Motorola 68k assembler backend.`
+2. `py/emitnative: Add 68k native emitter and big-endian fixes.`
+3. `py: Add 68k register-based NLR.`
+4. `ports/amiga: Enable @micropython.native/viper and add emitter tests.`
+
+Granularity is tunable; this keeps each commit reviewable and self-contained.
+The five generated `_amiga_*.py` tables ship with their generators in commit
+PR1.6/PR1.8.
+
+### Caveats
+
+- This **rewrites history** — coordinate before force-pushing `amiga-port`,
+  or do it on a new branch (`amiga-port-clean`) and open PRs from that.
+- Keep the messy `amiga-port` branch as an archive until the PRs land.
 
 ## Audit findings (no action required)
 
