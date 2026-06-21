@@ -666,3 +666,37 @@ Verified under Amiberry (python.uae, real AmiSSL v5) on 2026-06-20:
 `ssl_basic`, `ssl_ioctl`, `ssl_keycert`, and `ssl_cadata` match their
 shipped `.exp` byte-for-byte; `ssl_keycert_pkcs8` skips (it is gated on
 `hasattr(ssl, "MBEDTLS_VERSION")`, an mbedTLS-only attribute).
+
+### Follow-up 2026-06-21 — remaining extmod ssl tests pass
+
+Ran the rest of `tests/extmod/ssl_*`. Three more changes landed so the
+whole suite is green:
+
+- **Non-blocking, poll-driven stream path (`ssl_poll`).** The blocking
+  pump was reworked into a non-blocking state machine mirroring
+  `modtls_mbedtls`: `read`/`write` report `EAGAIN` (→ `None`) on
+  `WANT_*`, record the cross-direction in `poll_mask`, and latch fatal
+  errors in `last_error`. `ioctl(POLL)` translates the caller's
+  requested direction through `poll_mask`, short-circuits on
+  `SSL_pending()` buffered data, and returns `NVAL` once closed or
+  errored. A whole TLS flight is drained from the BIO pair and written
+  in **one** transport write (growable `out_buf`) — `ssl_poll` asserts
+  the ClientHello is a single write, and OpenSSL 3.6's TLS 1.3
+  ClientHello exceeds 512 bytes. `SSL_write` success now also flushes
+  the BIO (it only queues ciphertext); without that, app data never
+  reached the peer.
+- **Security level 0 (`ssl_poll` cert load).** AmiSSL is built with
+  `OPENSSL_TLS_SECURITY_LEVEL 2`, which rejected the suite's 1024-bit
+  test keys (`0A00018F: ee key too small`). `new_context` drops to
+  level 0 to match mbedTLS/axtls, which impose no key-size floor. This
+  only widens what we accept; `verify_mode` still governs whether a
+  peer chain is checked, so real-HTTPS verification is unaffected.
+- **`ssl.OPENSSL_VERSION` (`ssl_sslcontext_verify_mode2`).** Exposed
+  from `OPENSSL_VERSION_TEXT`; the test keys off
+  `hasattr(ssl, "OPENSSL_VERSION")` to distinguish an OpenSSL backend
+  from axtls, so it now runs (and passes) rather than skipping.
+
+Full result under Amiberry on 2026-06-21: `ssl_basic`, `ssl_ioctl`,
+`ssl_keycert`, `ssl_cadata`, `ssl_poll`, `ssl_sslcontext`, and both
+`ssl_sslcontext_verify_mode` tests pass; `ssl_keycert_pkcs8` skips
+(mbedTLS-only PKCS#8 keys).

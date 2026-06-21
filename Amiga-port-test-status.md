@@ -125,7 +125,6 @@ Verified on Amiberry 2026-06-20 — these still fail against real Kickstart
 
 | Test(s) | Cause | Next step |
 |---------|-------|-----------|
-| `extmod/ssl_basic.py`, `ssl_ioctl.py`, `ssl_keycert.py` | AmiSSL exposes a subset of the OpenSSL API | Triage each `.out` vs `.exp`: real AmiSSL gap vs `modssl.c` wrapper bug |
 | `extmod/select_poll_basic.py`, `select_ipoll.py` | Port doesn't expose `select()`/`poll()` over bsdsocket | Real TODO if select/poll is wanted |
 | `extmod/vfs_userfs.py` | Test mounts a Python VFS at `/`, colliding with the built-in `VfsAmiga` | Skip for this port (pragmatic), or allow runtime unmount of root |
 | `extmod/platform_basic.py` | `sys.platform == "amiga"` not in the test's expected list | Upstream "amiga" into `extmod/modplatform.c`, or carry a downstream `.exp` |
@@ -147,6 +146,19 @@ IEEE rather than the AmigaOS m68k ABI + bebbo soft-float.
 | `basics/struct1.py` | `struct.calcsize("97sI")` = 102 (m68k 2-byte `int` alignment) vs 104 (x86) |
 | `float/float_parse*.py`, `float_format_accuracy.py`, `inf_nan_arith.py` | bebbo 80-bit long-double soft-float loses 1–2 ULP; repr round-trip ~72%; a nan/inf sign quirk in `min`/`max` |
 | `micropython/viper_ptr16_load*.py`, `viper_ptr16_store_boundary.py`, `viper_ptr32_load_boundary.py`, `viper_ptr32_store_boundary.py` | Raw `ptr16`/`ptr32` access uses native byte order — m68k big-endian vs little-endian `.exp` |
+
+## Recently fixed (2026-06-21)
+
+The full upstream `extmod/ssl_*` suite now passes on real Amiberry
+(AmiSSL v5). See [Phase 28 follow-ups](Phase-28-ssl-plan#follow-up-2026-06-21--remaining-extmod-ssl-tests-pass).
+
+| Was failing | Fix |
+|-------------|-----|
+| `extmod/ssl_basic.py`, `ssl_ioctl.py`, `ssl_keycert.py` | Module-level `ssl.wrap_socket(...)`, `load_cert_chain`, `server_side`, and a memory-BIO stream transport in `modssl.c` |
+| `extmod/ssl_cadata.py` | In-memory `cadata` loading (`load_verify_locations`) |
+| `extmod/ssl_poll.py` | Non-blocking, poll-driven BIO-pair stream path (`poll_mask`/`last_error`/`SSL_pending`); single-write flights; `SSL_write` flush; security level 0 for the 1024-bit test key |
+| `extmod/ssl_sslcontext_verify_mode2.py` | Exposed `ssl.OPENSSL_VERSION` so the test runs instead of skipping |
+| `extmod/ssl_keycert_pkcs8.py` | Now skips cleanly (mbedTLS-only PKCS#8 gate) |
 
 ## Recently fixed (2026-06-20)
 
