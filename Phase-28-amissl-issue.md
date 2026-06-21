@@ -228,9 +228,23 @@ server) — `urequests.py:320`, well past `wrap_socket`. So it's a
 server-specific behaviour during the encrypted exchange, not a CDN trait
 and not a handshake-fingerprint rejection.
 
-A reset like this used to poison the next request in the same process
-(it would fail with EIO/EINVAL); closing the socket on failure lets the
-following request recover (`python.org`-after-`example.com` succeeds),
-though recovery isn't yet 100% across runs. Remaining work is on the
-AmiSSL side — why these servers reset mid-exchange, and why the reset
-occasionally still disturbs the next connection.
+### Why the reset disturbed the *next* connection — fixed
+
+The reset failing one request is one thing; it used to also break the
+**next** request (EIO/EINVAL), even to a healthy server. Root cause: the
+OpenSSL **thread-local error queue**. `SSL_get_error()` is only reliable
+when that queue is empty before the I/O call — otherwise it reports a
+stale error from a previous connection. `modssl.c` never cleared it, so
+after `example.com`'s reset left errors queued, the next handshake's
+benign `WANT_READ` was read as fatal and the connection failed spuriously.
+
+Fix: `ERR_clear_error()` immediately before each `SSL_do_handshake` /
+`SSL_read` / `SSL_write` (the documented OpenSSL idiom). With that, a
+good request after a reset recovers **3/3 rounds** of `good → bad → good`
+— every healthy request succeeds; only the resetting server itself still
+fails, now in isolation.
+
+What's left is purely server-side: *why* certain servers reset the
+encrypted exchange with AmiSSL in the first place (the request reaches
+them, the response doesn't). That's an AmiSSL/server-interaction
+question, no longer a port state-management bug.
