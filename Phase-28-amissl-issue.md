@@ -1,11 +1,13 @@
 # AmiSSL TLS 1.3 close-after-handshake against Cloudflare
 
-Filed: <https://github.com/jens-maus/amissl/issues/111> (2026-05-31).
+**Resolution: this was not an AmiSSL bug.** It is a CPU-speed
+limitation — a 68k cannot complete the TLS 1.3 handshake and write the
+request before aggressive server-side read timeouts fire. AmiSSL is
+OpenSSL with no functional differences here. The notes below are kept
+as the investigation record only.
 
-This file keeps the full diagnostic + reproduction recipe alongside
-the rest of the Phase 28 paper trail so the work doesn't have to be
-re-derived if the GitHub issue is closed or migrates. Mirror updates
-to both places when material new evidence comes in.
+This file keeps the full diagnostic + reproduction recipe so the work
+doesn't have to be re-derived.
 
 ## Upstream response (2026-06-01, Futaura, AmiSSL maintainer)
 

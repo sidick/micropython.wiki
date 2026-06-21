@@ -66,9 +66,8 @@ request-read timeouts (Cloudflare's edge, GitHub's API, etc.)
 `urequests.get` will complete the TLS 1.3 handshake then raise
 `OSError: TLS: ... Broken pipe` because the 68k CPU can't finish
 the handshake and write the request before the server-side
-timeout fires. Per the AmiSSL maintainer
-([jens-maus/amissl#111](https://github.com/jens-maus/amissl/issues/111))
-this is a processor-speed limitation, not an AmiSSL or
+timeout fires. Per the AmiSSL maintainer this is a
+processor-speed limitation, not an AmiSSL or
 Cloudflare bug — AmiSSL is OpenSSL, and the Amiga's CPU just
 isn't fast enough at modern TLS. Direct origins with looser
 timeouts (`www.python.org`, etc.) work cleanly.
