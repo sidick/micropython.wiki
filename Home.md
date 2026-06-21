@@ -18,6 +18,9 @@ in the source tree.
 - [Amiga port test status](Amiga-port-test-status) — at-a-glance scoreboard:
   every port-local smoke test, the upstream-suite snapshot, and the
   remaining real-hardware failures.
+- [Upstreaming](Upstreaming) — tracker for getting the port accepted into
+  upstream MicroPython: generative-AI policy, acceptance blockers and
+  suggestions, audit findings, and the progress log.
 
 ## Per-phase pages
 
