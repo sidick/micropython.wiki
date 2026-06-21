@@ -12,7 +12,7 @@ gated/stubbed on this host so full coverage needs the other path · ✗ fails
 
 ## Port-local smoke tests (`tests/ports/amiga/`)
 
-33 targeted smoke tests. All pass under vamos on the `standard` variant;
+34 targeted smoke tests. All pass under vamos on the `standard` variant;
 the ◐ rows run cleanly but only fully exercise their live surface on
 Amiberry / real hardware (the test files accept either the vamos-stub or
 live-success path, so the same file is portable to the Amiberry rig).
@@ -37,6 +37,7 @@ live-success path, so the same file is portable to the Amiberry rig).
 | `test_stdio_smoke.py` | `sys.stdin`/`stdout`/`stderr` — fd numbers, write guards, TextIOWrapper | ✅ | ✅ |
 | `test_json_smoke.py` | Port-local `modjson` — primitives/composites/escapes/round-trip | ✅ | ✅ |
 | `test_history_smoke.py` | Phase 24 — REPL history ring (`readline_history`/`readline_push_history`) | ✅ | ✅ |
+| `test_mpy_load_smoke.py` | `.mpy` bytecode loading (`MICROPY_PERSISTENT_CODE_LOAD`) — `import` reaches the `.mpy` loader (garbage `.mpy` → ValueError, not ImportError) | ✅ | ✅ |
 | `test_time_monotonic_smoke.py` | `time.ticks_*` / `ticks_add` / `ticks_diff` / `sleep_ms` / `sleep_us` | ✅ | ✅ |
 | `test_amiga_introspection_smoke.py` | `os_version`/`heap_info`/`exists`/`volumes`/`assigns`/`disk_info`/`match`/`imatch` | ✅ | ✅ |
 | `test_signal_smoke.py` | Phase 25 — `signal`/`wait_signal` + `SIGBREAKF_CTRL_*` | ◐ | ✅ |
@@ -125,9 +126,10 @@ Verified on Amiberry 2026-06-20 — these still fail against real Kickstart
 
 ### Genuine port gaps (TODO)
 
-| Test(s) | Cause | Next step |
-|---------|-------|-----------|
-| `extmod/vfs_userfs.py` | Test mounts a Python VFS at `/`, colliding with the built-in `VfsAmiga` | Skip for this port (pragmatic), or allow runtime unmount of root |
+None outstanding in the per-directory suite — the last one
+(`extmod/vfs_userfs.py`) is now fixed (see below). Remaining feature
+work is the Phase 39 menu (`marshal`, `websocket`/`webrepl`) and the
+low-priority Phase 37 (`amiga.datatypes`).
 
 ### Environmental / not a port bug
 
@@ -161,6 +163,7 @@ The full upstream `extmod/ssl_*` suite now passes on real Amiberry
 | `extmod/ssl_keycert_pkcs8.py` | Now skips cleanly (mbedTLS-only PKCS#8 gate) |
 | `extmod/select_poll_basic.py`, `select_ipoll.py` | `select.poll()`/`select()` over bsdsocket: socket `MP_STREAM_POLL` ioctl backed by a zero-timeout `WaitSelect()` (`modsocket.c`); `MICROPY_INTERNAL_WFE` sleeps in short slices so idle poll-waits don't busy-spin (`mphalport.c`) |
 | `extmod/platform_basic.py` | The frozen `platform.py` (which shadows the C `platform` module) lacked `python_compiler()` / `libc_ver()`; added both (`str` / `(lib, ver)` tuple, matching CPython's types). Not a `sys.platform` issue as earlier noted. |
+| `extmod/vfs_userfs.py` | Not a VFS-mount collision (it mounts at `/userfs`, which works) — the test imports a `.mpy`, and the port had `MICROPY_PERSISTENT_CODE_LOAD` off, so `import` never searched for `.mpy` and failed at `usermod4`. Enabled it (the `.mpy` reader is already linked for frozen modules; native-code `.mpy` stays off). Matches `.exp` under vamos. |
 | `asyncio` (was disabled) | Enabled `MICROPY_PY_ASYNCIO` + `MICROPY_ENABLE_SCHEDULER`, froze the asyncio package. Event loop runs off `time.ticks_*` + `select.poll().ipoll()`. Verified live on Amiberry: core loop (`test_asyncio_smoke`) and `asyncio.open_connection` plain-TCP HTTP GET (`HTTP/1.1 200 OK`). |
 | `asyncio` over TLS | `SSLContext.wrap_socket(do_handshake_on_connect=False)` now routes non-blocking clients through the memory-BIO stream path (poll-aware) instead of the fd path, so a TLS `SSLSocket` is pollable. Verified live: `asyncio.open_connection(host, 443, ssl=True)` HTTPS GET to www.python.org (52 KB) and example.com (`HTTP/1.1 200 OK`). |
 | `urequests` HTTPS hardened | Removed the `SSL_set_fd` fd path — every TLS socket uses the one BIO stream transport. `urequests` reuses one module-level `SSLContext` and closes the socket on failure. **`modssl.c` now calls `ERR_clear_error()` before each SSL op**, so a failed connection no longer poisons the next (stale OpenSSL error queue made `SSL_get_error()` misreport). `CERT_REQUIRED` GETs to www.python.org are reliable, and a good request recovers cleanly after a server that resets mid-exchange (3/3 `good→bad→good` rounds). The only residual failure is the resetting server itself, in isolation — [AmiSSL notes](Phase-28-amissl-issue#why-the-reset-disturbed-the-next-connection--fixed). |
