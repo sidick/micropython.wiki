@@ -234,6 +234,11 @@ amiga-port-clean` is empty: byte-identical). The PR1/PR2 boundary is real:
 - **PR 2** = commits 6–8 (asm68k backend; native emitter + register NLR;
   port enable + emitter tests) — the 12 `py/` files, +1347 lines.
 
+Build-tooling consistency fixes are folded into PR 1: the ten `amiga-*`
+helper scripts now live under `ports/amiga/tools/` (not the cross-port
+top-level `tools/`), and `CROSS_COMPILE` is `?=` (overridable) like every
+other cross port. The relocated build wrapper was re-verified to build.
+
 Branch is local (not pushed). To submit: push `amiga-port-clean`, open
 PR 1 from commit 5, then PR 2 stacked on it. Keep the messy `amiga-port`
 as an archive until both land.
