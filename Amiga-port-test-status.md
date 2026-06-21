@@ -126,13 +126,23 @@ or a harness artifact, not a port regression** — confirmed individually:
   the `time_*` tests need a real clock. **Re-run on Amiberry (2026-06-21):
   43 of these 46 tests pass** — all ssl ×7, socket ×3, select ×1, time ×2,
   `ringio_async`, and 29 of 32 asyncio tests. The 3 that fail
-  (`asyncio_gather_notimpl`, `asyncio_wait_for`, `asyncio_fair`) are
-  timing-sensitive task-ordering tests: the functionality works (gather
-  raises, `wait_for` cancels, scheduling is fair) but the exact
-  cooperative interleaving / iteration count differs from the reference
-  `.exp` — same class as the other timing-dependent diffs, not a port
-  bug. (`asyncio_fair` has no `.exp` and is diffed against CPython, whose
-  asyncio scheduler differs from MicroPython's regardless.)
+  (`asyncio_gather_notimpl`, `asyncio_wait_for`, `asyncio_fair`) are an
+  **execution-speed artifact**, investigated and understood (not a port
+  bug). All three pass on the unix reference port. `modasyncio.c` stamps
+  a new task's `ph_key = ticks_ms()` *at create time*, and these tests
+  assume the surrounding bookkeeping is instantaneous relative to their
+  short (10–100 ms) sleeps — true on a fast host, false on a 68k. On the
+  emulated 68020 the per-asyncio-iteration overhead is ~12–50 ms (it's
+  directly measurable: `asyncio_fair` expects t2 to fire 5× in 0.45 s at
+  a 0.1 s period and we get 4×, i.e. an effective period ~0.11–0.15 s),
+  so e.g. creating three tasks takes longer than a 10 ms sleep and a
+  later task's `ph_key` lands *after* an earlier task's reschedule,
+  reordering the output. The asyncio functionality is correct (gather
+  raises, `wait_for` cancels, scheduling is fair); only the event
+  interleaving/count shifts. It is **not** a timing-precision issue — a
+  throwaway µs-precise busy-wait WFE left all three unchanged — it's raw
+  68k speed, and would ease on faster hardware. `asyncio_fair` also has
+  no `.exp` (diffed against CPython, a different scheduler).
 - **† `run-tests.py` harness / vamos-path artifacts.** `argv.py`,
   `import_file.py`, `sys_path.py` depend on `sys.argv` / `__file__` /
   cwd matching the host invocation, which the vamos wrapper doesn't
