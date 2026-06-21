@@ -3,7 +3,7 @@
 > At-a-glance status of every test that covers the AmigaOS port. The full
 > runbook (how to run each path, setup, gotchas) is on
 > [Amiga port testing](Amiga-port-testing); the per-phase design log is on
-> [Amiga port design](Amiga-port-design). Snapshot date: **2026-06-20**
+> [Amiga port design](Amiga-port-design). Snapshot date: **2026-06-21**
 > (`standard` variant unless noted).
 
 **Legend:** ✅ passes · ◐ runs and passes, but part of the surface is
@@ -92,27 +92,48 @@ no live `SystemTagList` command run / no `icon.library` + Workbench state.
 
 ## Upstream suite (vamos, `standard`)
 
-Per-directory snapshot, driven through `tools/amiga-vamos-run.sh`
-(per-directory breakdown 2026-06-02; `micropython/` re-run 2026-06-20 after
-the Phase 12 emitter completion):
+Per-directory snapshot, driven through `run-tests.py` with
+`MICROPY_MICROPYTHON=tools/amiga-vamos-run.sh`. Full re-run **2026-06-21**
+after `MICROPY_LONGINT_IMPL_MPZ` (arbitrary-precision ints) plus the
+asyncio / select / ssl work landed (`cmdline/` not re-run — Unix-only):
 
 | Directory | Files | Pass | Self-skip | Fail | Failing tests are… |
 |-----------|------:|-----:|----------:|-----:|--------------------|
-| `basics/`     | 574 | 490 | 83  | 1  | `struct1.py` (m68k ABI) |
-| `float/`      | 68  | 54  | 11  | 3  | long-double EXACT-mode precision |
-| `io/`         | 16  | 15  | 1   | 0  | — |
-| `import/`     | 30  | 30  | 0   | 0  | `import_file.py` fixed 2026-06-20 |
-| `micropython/`| 108 | 85  | 18  | 5  | viper `ptr16`/`ptr32` byte-order (platform diff) |
-| `extmod/`     | 192 | 76  | 102 | 13 | see genuine-gaps table — most are vamos artifacts |
+| `basics/`     | 574 | 534 | 38  | 2  | `struct1.py` (m68k ABI); `sys_path.py` † |
+| `float/`      | 68  | 63  | 2   | 3  | long-double soft-float precision |
+| `io/`         | 16  | 14  | 1   | 1  | `argv.py` † |
+| `import/`     | 30  | 29  | 0   | 1  | `import_file.py` † |
+| `micropython/`| 108 | 92  | 10  | 6  | 5× viper `ptr16`/`ptr32` boundary (big-endian); `ringio_async` ‡ |
+| `extmod/`     | 206 | 81  | 79  | 45 | asyncio ×32 / ssl ×7 / socket ×3 / time ×2 / select ×1 ‡ |
 | `misc/`       | 14  | 6   | 8   | 0  | — |
-| `cmdline/`    | 27  | 9   | 2   | 14 | Unix-port-specific (REPL banner, `-v`, PTY) |
+| `cmdline/`    | 27  | 9   | 2   | 14 | Unix-port-specific (not re-run) |
 | `stress/`     | 13  | 12  | 0   | 1  | `bytecode_limit.py` (parser memory) |
 
-Latest full re-run (2026-06-20, dirs `basics float io import micropython
-extmod misc stress`): **752 pass / 40 fail / 223 self-skip, no
-regressions** — every failure is a category below. Excluding platform
-differences, vamos emulation gaps, and Unix-port-only cmdline tests,
-**4 individual tests fail** as real platform differences.
+Re-run dirs (excl. `cmdline/`): **831 pass / 59 fail / 138 self-skip**.
+
+**The MPZ win:** arbitrary-precision ints moved ~60 `int_big`-dependent
+tests from self-skip to pass — `basics/` +44 pass (490→534), `float/` +9
+(54→63), `micropython/` +7 (85→92).
+
+**The fail count rose 40→59, but every new failure is a vamos limitation
+or a harness artifact, not a port regression** — confirmed individually:
+
+- **‡ Now-enabled features that need a real Amiga.** Enabling asyncio,
+  ssl, and select means those tests now *run* under vamos (they used to
+  self-skip because the features were off) but can't complete there: the
+  asyncio event loop needs an advancing `ticks_ms` (vamos's E-clock is
+  static), `ssl` needs AmiSSL, `socket`/`select` need `bsdsocket`, and
+  the `time_*` tests need a real clock. All of these **pass on Amiberry**
+  (see the smoke-test rows and the SSL/asyncio fixes above).
+- **† `run-tests.py` harness / vamos-path artifacts.** `argv.py`,
+  `import_file.py`, `sys_path.py` depend on `sys.argv` / `__file__` /
+  cwd matching the host invocation, which the vamos wrapper doesn't
+  reproduce; they pass when run directly.
+
+**Genuine platform differences (unchanged, won't-fix):** `struct1.py`
+(m68k 2-byte `int` alignment), `float/` ×3 (80-bit soft-float ULP), the
+five viper `ptr16`/`ptr32` boundary tests (big-endian), and
+`stress/bytecode_limit.py` (parser memory).
 
 The native + viper emitter is **functionally complete** (Phase 12a/12b/12c
 + the `MOVEQ` fix): every `native_*` / `viper_*` test passes except the
