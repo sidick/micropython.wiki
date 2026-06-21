@@ -134,15 +134,29 @@ Port changes: set `MICROPY_EMIT_68K = 1`; switch NLR to register-based
 (the `py/nlr.h` block); restore the README native section; add the four
 native/viper smoke tests.
 
-### Open details to confirm during execution
+### Prototype result (de-risked 2026-06-21)
 
-- **setjmp NLR build.** Confirm all three variants build and the port runs
-  with setjmp NLR (no `nlr68k`). Expected fine — setjmp is the universal
-  fallback — but it has not yet been built that way.
-- **`persistentcode.h` necessity.** `MP_NATIVE_ARCH_68K` is only reachable
-  under `MICROPY_PERSISTENT_CODE` (save/load-native). The port has
-  load-native off; confirm whether the enum is needed at all for PR 2's
-  config, or only for completeness. Keep it in PR 2 regardless.
+PR 1 was prototyped on a throwaway branch (`proto-pr1-no-native`): `py/`
+restored to upstream base (all 12 changes dropped) + `MICROPY_EMIT_68K=0`.
+Outcome — **the "builds without the emitter" assumption holds**:
+
+- All three variants (`standard`, `68020fpu`, `68040`) build with **zero**
+  core `py/` changes (`git diff` of `py/` vs base is empty).
+- **setjmp NLR works** at runtime: `try`/`except`, nested `try`/`finally`,
+  and re-raise all behave correctly. So PR 1 needs no NLR change.
+- **30/30** non-native port smoke tests pass under vamos, including `.mpy`
+  bytecode import (which PR 1 keeps). 0 fail, 0 skip.
+- The `standard` binary is **~25 KB smaller** (535,700 vs 560,560 bytes).
+
+### Open details (remaining)
+
+- **`persistentcode.h` may be unneeded even in PR 2.** The arch block
+  (incl. `MP_NATIVE_ARCH_68K`) is guarded by
+  `#if MICROPY_PERSISTENT_CODE_LOAD_NATIVE`, which the port keeps at `0`
+  (it never saves/loads *native* `.mpy`). So base `persistentcode.h` is
+  correct for PR 1, and PR 2 likely only needs the enum if a future config
+  enables native `.mpy`. Confirm during PR 2 whether the change is
+  required at all.
 - **Optional:** the register NLR is also a small perf win for bytecode. It
   *could* be its own tiny core PR between PR 1 and PR 2, but keeping PR 1
   zero-core-change is the cleaner story.
