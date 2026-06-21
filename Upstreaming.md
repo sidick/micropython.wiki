@@ -34,7 +34,7 @@ Ordered by impact.
 
 | # | Item | Status |
 |---|------|:------:|
-| 1 | Split the core `py/` native-emitter changes into a **separate PR** from the port | ☐ |
+| 1 | Split the core `py/` native-emitter changes into a **separate PR** from the port ([plan](#native-emitter-split-plan-item-1)) | ◐ |
 | 2 | Drop the `modjson.c` fork; use upstream `extmod/modjson.c` | ✅ |
 | 3 | Curate the commit history (252 commits → small logical set) | ☐ |
 | 4 | Remove the `sync_upstream.yml` fork-maintenance workflow from the PR | ✅ |
@@ -74,6 +74,96 @@ unread.
 broke the `68040` link (undefined `pow`/`tgamma`) during this work — a
 `standard`-only CI would not have caught it. Build `standard`, `68020fpu`,
 and `68040`.
+
+## Native-emitter split plan (item #1)
+
+The goal: land the port as a small, reviewable PR with **zero core changes**,
+then add the 68k native backend as a focused follow-up. Two stacked PRs.
+
+### Why this is clean
+
+Inspection of the branch confirms the split is natural:
+
+- **Every** core `py/` change on the branch (all 12 files) is native-emitter
+  or NLR related. A bytecode-only port needs **no** `py/` changes at all.
+- The native emitter is gated by one flag, `MICROPY_EMIT_68K`
+  (`ports/amiga/mpconfigport.h`). Unset ⇒ bytecode-only.
+- The register NLR (`nlr68k`) is auto-selected for `__m68k__` in `py/nlr.h`,
+  and its purpose is native `try`/`except` (the handler PC rides a register
+  that setjmp's `jmp_buf` would clobber). With the emitter off, the default
+  **setjmp NLR** is correct — so the NLR work belongs with the emitter PR.
+- `.mpy` *bytecode* load (`MICROPY_PERSISTENT_CODE_LOAD`) and native `.mpy`
+  load are independent: the port already sets
+  `MICROPY_PERSISTENT_CODE_LOAD_NATIVE = 0`, so PR 1 keeps bytecode `.mpy`
+  load and needs none of the native-arch plumbing.
+
+### PR 1 — AmigaOS port (bytecode-only, self-contained)
+
+Diff touches **only** these trees, no `py/`/`extmod/`/`shared/` core edits:
+
+- `ports/amiga/` — all sources **except** the native config (see below).
+- `tests/ports/amiga/` — all smoke tests **except** the native/viper ones.
+- `examples/amiga/`, `tools/amiga-*`, `.github/workflows/ports_amiga.yml`.
+
+Port config changes vs the current branch:
+
+- Remove the `MICROPY_EMIT_68K` enable from `mpconfigport.h` (defaults off).
+- Do **not** carry the `py/nlr.h` `__m68k__` block ⇒ NLR falls through to
+  setjmp (correct, just slower on `try`/`except`).
+- Soften the README: drop the `@micropython.native`/`viper` feature bullet
+  and the native limitations note (they return in PR 2).
+
+Excluded from PR 1 (these are PR 2's): `test_native_emitter_smoke.py`,
+`test_native_nested_smoke.py`, `test_native_nlr_smoke.py`,
+`test_viper_shift_smoke.py`.
+
+### PR 2 — 68k native code emitter (core backend), stacked on PR 1
+
+New core files: `py/asm68k.c`, `py/asm68k.h`, `py/emitn68k.c`,
+`py/nlr68k.S`, `py/nlr68k_jump.c`.
+
+Modified core (the audited hunks): `py/compile.c` (NATIVE_EMITTER case),
+`py/emit.h` (method-table decl), `py/mpconfig.h` (`MICROPY_EMIT_68K` in the
+`MICROPY_EMIT_NATIVE` convenience macro), `py/emitnative.c` (the `N_68K`
+register/codegen blocks + the `MP_ENDIANNESS_BIG` fixes), `py/nlr.h`
+(`MICROPY_NLR_M68K` + reg count), `py/persistentcode.h`
+(`MP_NATIVE_ARCH_68K`), `py/py.mk` (`asm68k.o`, `emitn68k.o`, `nlr68k.o`,
+`nlr68k_jump.o`).
+
+Port changes: set `MICROPY_EMIT_68K = 1`; switch NLR to register-based
+(the `py/nlr.h` block); restore the README native section; add the four
+native/viper smoke tests.
+
+### Open details to confirm during execution
+
+- **setjmp NLR build.** Confirm all three variants build and the port runs
+  with setjmp NLR (no `nlr68k`). Expected fine — setjmp is the universal
+  fallback — but it has not yet been built that way.
+- **`persistentcode.h` necessity.** `MP_NATIVE_ARCH_68K` is only reachable
+  under `MICROPY_PERSISTENT_CODE` (save/load-native). The port has
+  load-native off; confirm whether the enum is needed at all for PR 2's
+  config, or only for completeness. Keep it in PR 2 regardless.
+- **Optional:** the register NLR is also a small perf win for bytecode. It
+  *could* be its own tiny core PR between PR 1 and PR 2, but keeping PR 1
+  zero-core-change is the cleaner story.
+
+### Build / test matrix
+
+- **PR 1:** build `standard` + `68020fpu` + `68040` bytecode-only; run the
+  port smoke suite minus native/viper; spot-check REPL, `socket`, `ssl`,
+  `asyncio`, frozen + `.mpy` bytecode import.
+- **PR 2:** build all three with the emitter on; run the native/viper/NLR
+  smoke tests plus the upstream `--emit native` test variants.
+
+### Ordering / prerequisite
+
+This split is best done **as part of** the history curation (item #3): the
+current `amiga-port` (252 commits, based on an old master) needs a rebase
+onto current upstream master and a squash into logical commits before any
+PR. Do that rebase first, then carve PR 1 (port, no `py/`) and PR 2
+(`py/` backend + enable) off the curated tree. The emitter changes are
+isolated enough that PR 2's content = the five new `py/` files + the listed
+hunks + the port's native-enable lines; PR 1 = everything else.
 
 ## Audit findings (no action required)
 
