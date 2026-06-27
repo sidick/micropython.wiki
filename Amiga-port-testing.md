@@ -1,11 +1,12 @@
 # MicroPython AmigaOS Port — Testing Guide
 
-Three paths to test the port, each suited to a different stage of work:
+Four paths to test the port, each suited to a different stage of work:
 
 | Method | When |
 |--------|------|
 | **vamos** (host-side, headless) | Day-to-day iteration; widest automated test coverage |
-| **Amiberry** (full emulation) | Real-AmigaOS behaviour — Workbench launch, `icon.library`, 68881 FPU, persistent history, anything `serial.device`-shaped |
+| **Amiberry** (full emulation) | Real-AmigaOS behaviour — Workbench launch, `icon.library`, persistent history, anything `serial.device`-shaped. **Note: its 68881 FPU emulation mangles NaN** (see Copperline section) |
+| **Copperline** (full emulation, headless) | Independent Rust emulator with an **IEEE-correct FPU**; CLI/headless with serial→stdout capture. Useful as an FPU oracle and headless target — but its FPU instruction set is currently incomplete (see Copperline section) |
 | **CI** (cross-compile only) | Confirming a branch builds in the canonical container; produces release-style artefacts |
 
 For day-to-day work, vamos. For anything that needs Kickstart, an emulator. CI gives you the same binary you'd ship.
@@ -555,6 +556,10 @@ diff <(tr -d '\r' < captured.out) reference.exp
 ### Variants that need Amiberry, not vamos
 
 - **`68020fpu`** — needs 68881; vamos has no 68881/68882 emulation.
+  Caveat: Amiberry's 68881 mangles NaN (see Copperline section), so NaN
+  *edge cases* on the FPU build can't be validated under Amiberry either —
+  only ordinary FPU codegen. Copperline has the correct FPU but currently
+  can't run the FPU binary ([Copperline#45](https://github.com/LinuxJedi/Copperline/issues/45)).
 - **Workbench launch** — `WBStartup`, `icon.library`, tooltype handling.
   Vamos has no `icon.library`.
 - **AmiSSL** (Phase 28) — needs Kickstart and a real
@@ -891,7 +896,99 @@ context manager closes on block exit so the underlying
 
 ---
 
-## 3. CI (cross-compile only)
+## 3. Copperline (independent, FPU-correct, headless)
+
+[Copperline](https://github.com/LinuxJedi/Copperline) is a from-scratch
+Amiga emulator in Rust (vendored pure-Rust m68k core), cycle-accurate,
+command-line oriented, with an **optional, IEEE-correct 68881/68882 FPU**.
+It boots a real Kickstart, so like Amiberry it runs Kickstart-dependent
+code — but it is CLI/headless and pipes Paula serial straight to its own
+stdout, which makes it attractive for automated capture.
+
+It earned its place here as an **FPU oracle**, and this is the canonical
+record of that finding. Amiberry's emulated 68881/68882 **corrupts NaN**:
+a NaN double loses its mantissa and becomes `+Inf` the first time it
+passes through an FP register, and `fcmp` never flags the unordered
+condition (confirmed by reading the raw FPSR — `0x04000000`, Z set / NAN
+clear). So on the Amiberry FPU build `math.isnan(nan)` is `False`,
+`nan != nan` is `False`, and `math.pow(-1, NaN)` returns `1.0` — all wrong.
+The bug is invariant across `fpu_softfloat`/`fpu_strict`/`fpu_model`.
+Copperline's FPU is **correct** on the same probe (NaN `0x7ff8…` survives
+the `fmove.d` round-trip intact, FPSR `0x01000000` with NAN set), which
+independently confirms the defect is Amiberry-specific and that real
+68881/68882 silicon — and the port's `pow`/`gamma` fix — is fine. This is
+why `tests/ports/amiga/test_floatconv_smoke.py` stays `standard`-only:
+there is no host emulator that both runs the FPU binary *and* handles NaN
+correctly.
+
+### Current limitations
+
+- **FPU instruction set is incomplete.** The full `-m68881` micropython
+  binary currently gurus `8000000B` (Line-F) on Copperline: the
+  memory/immediate-source forms of the monadic FPU ops
+  (`FNEG`/`FABS`/`FTST`/`FINT`/`FINTRZ`/`FSQRT`, transcendentals) are
+  unimplemented, while the register-source forms are present. Filed
+  upstream as [Copperline#45](https://github.com/LinuxJedi/Copperline/issues/45).
+  Until it lands, run the **soft-float `standard`** binary under Copperline
+  (it runs the full suite cleanly), or use Amiberry for FPU-codegen
+  coverage (with the NaN caveat).
+- **Serial is output-only.** `StdoutSink` captures the transmit register;
+  there is no host→guest serial input, so the bidirectional `AUX:` console
+  trick used under Amiberry does not port over. Capture is one-way.
+- **No default joystick-mode config** (cosmetic for setup): the keyboard
+  joystick in `Auto` mode steals cursor/fire keys when no pad is
+  connected; `Cmd+J` cycles to gamepad mode. Filed as
+  [Copperline#46](https://github.com/LinuxJedi/Copperline/issues/46).
+
+### Config and running
+
+A ready config lives at `ports/amiga/python.toml` (A1200 / KS 3.1,
+68020 + FPU, 2M chip + 16M Z3, ROM shared with the Amiberry setup; mounts
+a bootable host directory as the IDE master). Host-directory mounts are
+built into an **in-memory FFS volume** — guest writes are not persisted,
+so output must be captured over serial, not by reading a file back.
+
+```sh
+# headless, exits at 35 emulated seconds; serial output lands on stdout
+copperline --config ports/amiga/python.toml --benchmark-until 35 --noaudio
+# visual check of boot/run state
+copperline --config ports/amiga/python.toml --screenshot-after 18 shot.png --noaudio
+```
+
+### Capturing stdout: `-X serialdebug`
+
+Copperline only surfaces text the guest **transmits on the serial port** —
+the AmigaOS console (`Output()`) does not touch the serial hardware, and
+you cannot stream-redirect a program to `SER:`/`AUX:`. The port therefore
+has an opt-in mirror: **`micropython -X serialdebug <script>`** (or set the
+`MICROPYSERIALDEBUG` env var to any value) tees everything written to
+stdout through exec's `RawPutChar` — the low-level serial *debug* channel
+that writes straight to Paula `SERDAT`, bypassing `serial.device` /
+`SER:` / `AUX:` / DOS. Copperline's `StdoutSink` funnels those bytes to its
+own stdout (line-buffered on `\n`). Off by default, so it never disturbs
+normal/Amiberry use.
+
+Minimal `S/Startup-Sequence` for a one-shot capture run (ENV:/T: must be
+assigned or the port's `GetVar` calls pop an "insert volume ENV"
+requester):
+
+```
+C:SetPatch QUIET
+C:MakeDir >NIL: RAM:T RAM:ENV
+C:Assign >NIL: ENV: RAM:ENV
+C:Assign >NIL: T: RAM:T
+SYS:micropython -X serialdebug SYS:test.py
+C:Wait 3
+```
+
+Then grep the emulator's stdout for the test's output. The Amiga port
+emits `\r\n`, so CRLF-normalise host-side as with the Amiberry bridge.
+(Implementation: `amiga_raw_put_strn` in `ports/amiga/amiga_lib_call.S`,
+wired into `mp_hal_stdout_tx_strn` in `ports/amiga/mphalport.c`.)
+
+---
+
+## 4. CI (cross-compile only)
 
 `.github/workflows/ports_amiga.yml` runs on `workflow_dispatch` with a
 `ref` input (branch / tag / commit, default `amiga-port`). One job

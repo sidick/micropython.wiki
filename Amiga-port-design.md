@@ -543,7 +543,7 @@ failure lists is empty).
 
 ## Testing
 
-Three paths, each for a different stage:
+Four paths, each for a different stage:
 
 - **vamos** (host, headless) — day-to-day iteration; widest automated
   coverage via `tests/run-tests.py` driven through
@@ -556,7 +556,17 @@ Three paths, each for a different stage:
   launch, `icon.library`, 68881 FPU (the `68020fpu` variant), persistent
   REPL history, real AmiSSL. On-device runner `tools/amiga-runtests.py`
   walks a test dir and diffs against `.exp` files pre-generated on the
-  host via `tools/amiga-gen-exp.py`.
+  host via `tools/amiga-gen-exp.py`. Caveat: its emulated 68881 mangles
+  NaN, so NaN edge cases (`math.isnan`, `pow(-1, NaN)`, …) read wrong on
+  the FPU build — an emulator defect, not a port bug; real silicon is
+  fine.
+- **Copperline** (full emulation, headless) — independent Rust emulator
+  with an IEEE-correct FPU (used as the oracle that pinned the Amiberry
+  NaN bug) and serial→stdout capture via the port's `-X serialdebug`
+  option (mirrors stdout through exec `RawPutChar`). FPU instruction set
+  is currently incomplete, so the `-m68881` binary doesn't run yet
+  ([Copperline#45](https://github.com/LinuxJedi/Copperline/issues/45)); the
+  soft-float `standard` binary runs the full suite.
 - **CI** — `.github/workflows/ports_amiga.yml` (Phase 11). Cross-compile
   gate; produces release-style artefacts. No test execution.
 
