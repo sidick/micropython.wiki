@@ -942,11 +942,19 @@ correctly.
 
 ### Config and running
 
-A ready config lives at the repo-root `python.toml` (A1200 / KS 3.1,
+The config lives at the **repo-root `python.toml`** (A1200 / KS 3.1,
 68020 + FPU, 2M chip + 16M Z3, ROM shared with the Amiberry setup; mounts
-a bootable host directory as the IDE master). Host-directory mounts are
-built into an **in-memory FFS volume** — guest writes are not persisted,
-so output must be captured over serial, not by reading a file back.
+a bootable host directory as the IDE master). It's **gitignored** (local
+absolute paths + Kickstart ROM) via `.git/info/exclude`; create it once by
+copying the committed template and editing the two paths:
+
+```sh
+cp ports/amiga/python.toml.example python.toml   # then edit rom + ide.master
+```
+
+Host-directory mounts are built into an **in-memory FFS volume** — guest
+writes are not persisted, so output must be captured over serial, not by
+reading a file back.
 
 ```sh
 # headless, exits at 35 emulated seconds; serial output lands on stdout
