@@ -942,7 +942,7 @@ correctly.
 
 ### Config and running
 
-A ready config lives at `ports/amiga/python.toml` (A1200 / KS 3.1,
+A ready config lives at the repo-root `python.toml` (A1200 / KS 3.1,
 68020 + FPU, 2M chip + 16M Z3, ROM shared with the Amiberry setup; mounts
 a bootable host directory as the IDE master). Host-directory mounts are
 built into an **in-memory FFS volume** — guest writes are not persisted,
@@ -950,10 +950,31 @@ so output must be captured over serial, not by reading a file back.
 
 ```sh
 # headless, exits at 35 emulated seconds; serial output lands on stdout
-copperline --config ports/amiga/python.toml --benchmark-until 35 --noaudio
+copperline --config python.toml --benchmark-until 35 --noaudio
 # visual check of boot/run state
-copperline --config ports/amiga/python.toml --screenshot-after 18 shot.png --noaudio
+copperline --config python.toml --screenshot-after 18 shot.png --noaudio
 ```
+
+### Running a test *directory*: `tools/amiga-copperline-runtests.sh`
+
+For a whole test directory there's a host-side wrapper that does the full
+loop — stage a bootable volume from the Workbench install, generate `.exp`
+into the staged copy (host CPython), run the on-device
+`tools/amiga-runtests.py` against it under `-X serialdebug`, watch stdout
+for the per-suite summary, then stop the emulator and report:
+
+```sh
+ports/amiga/tools/amiga-copperline-runtests.sh tests/basics
+```
+
+It exits 0 if the runner reported 0 failures, 1 on any failure, 2 if no
+summary was captured (boot failure / hang). ROM and bootable-Workbench
+paths default to the `rom`/`master` values in the repo-root `python.toml`
+(override via `COPPERLINE_ROM` / `COPPERLINE_WB`); `AMIGA_VARIANT` selects
+the build (keep `standard` until [Copperline#45](https://github.com/LinuxJedi/Copperline/issues/45)).
+Note the on-device runner spawns a fresh child interpreter per test, so a
+large directory takes real emulated time; the wrapper stops as soon as the
+summary lands rather than waiting out the `--benchmark-until` backstop.
 
 ### Capturing stdout: `-X serialdebug`
 
