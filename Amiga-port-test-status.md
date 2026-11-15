@@ -101,11 +101,11 @@ volamos, so `platform` runs fully.
 > **volamos, 2026-11-15** (`standard` at `429ae97ed`; `basics float io
 > import micropython misc`; the four `unittest`-needing upstream tests
 > excluded): **723 pass**. Beyond the categories below, the only failures
-> are float: `complex1` (volamos's native math library — passes with the
-> WB 3.1.4 libraries via `--libs-dir`) and `float_parse`,
+> are float, all port-side: `complex1`, `float_parse`,
 > `float_parse_doubleprec`, `float_format_accuracy`, `const_float`,
-> `string_format_modulo`, which fail with the real libraries too
-> (port-side, untriaged). The table below is the last full **vamos**
+> `string_format_modulo`. At least the first three trace to the float
+> parser rounding one ulp low (`float("0.4")` → `0x3fd9999999999999`,
+> correct is `…999a`); open. The table below is the last full **vamos**
 > snapshot, kept for comparison.
 
 Per-directory snapshot, driven through `run-tests.py` with

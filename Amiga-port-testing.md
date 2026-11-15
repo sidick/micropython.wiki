@@ -132,7 +132,12 @@ instead:
 VOLAMOS_ARGS="--libs-dir $HOME/amiga/wb314/full/Libs" ./run-tests.py float/complex1.py
 ```
 
-This is the A/B to run before blaming the port for a float difference.
+Caveat for float A/Bs: volamos's native `mathieeedoubbas` rounds
+correctly and matches the real 3.2.2 library (and 3.1.4 with an FPU)
+bit-for-bit. Only 3.1.4's **no-FPU** software path truncates (its `Div`
+builds the quotient 16 bits at a time), so a float test that passes only
+with the 3.1.4 libraries on a soft-float build is usually two errors
+cancelling, not a volamos bug — `float/complex1.py` was exactly that.
 
 ### Known volamos quirks (volamos 0.16.0)
 
@@ -140,17 +145,17 @@ This is the A/B to run before blaming the port for a float difference.
   directory internally but doesn't write the fake Process's
   `pr_CurrentDir`, which the port reads. `chdir` itself works (relative
   opens land in the right place). Makes `test_vfs_smoke.py` fail.
-  volamos bug; [volamos#311](https://github.com/sidick/volamos/pull/311)
-  fixes it for `chdir`, but the *initial* `pr_CurrentDir` from `--cwd` is
-  still 0, so `getcwd()` before any `chdir` still reads `SYS:`.
+  volamos bug, fixed by
+  [volamos#311](https://github.com/sidick/volamos/pull/311) (`chdir`) and
+  [#312](https://github.com/sidick/volamos/pull/312) (seeds the starting
+  `--cwd` lock; a `SYS:` start deliberately stays 0).
 - **`icon.library` calls abort the run** on volamos `main` since #300:
   the library now opens as a stub, and the first unimplemented vector
   (`GetDiskObject`, -78) exits volamos with status 98. Breaks
   `test_icon_smoke.py` on volamos builds newer than 0.16.0 until those
-  vectors are implemented.
-- **Native `mathieeedoub*` libraries differ from the real ones** in the
-  last ulp in places: `float/complex1.py` fails with them and passes
-  with the WB 3.1.4 libraries via `--libs-dir` (above).
+  vectors are implemented. [volamos#314](https://github.com/sidick/volamos/pull/314)
+  makes it a real base (missing `.info` → NULL + `IoErr`); full `.info`
+  read/write is [volamos#313](https://github.com/sidick/volamos/issues/313).
 - **`SetMode(fh, 1)` doesn't change the host TTY** — see the REPL
   wrapper below.
 - **No real Shell commands**: `amiga.execute()` returns -1.
@@ -183,11 +188,15 @@ First volamos sweep (2026-11-15, `standard` at `429ae97ed`, dirs `basics
 float io import micropython misc`, unittest tests excluded): **723 pass**.
 The failures beyond the documented categories (`struct1`, viper
 `ptr16`/`ptr32` boundary, `argv`/`import_file`/`sys_path` harness
-artifacts) are all float: `complex1` (volamos math library, above) and
-`float_parse`, `float_parse_doubleprec`, `float_format_accuracy`,
-`const_float`, `string_format_modulo`, which fail with the real WB 3.1.4
-math libraries too — port-side soft-float precision, not triaged yet.
-Smoke tests: 33/34 `OK`; `test_vfs_smoke.py` is the `getcwd` quirk above.
+artifacts) are all float and all port-side: `complex1`, `float_parse`,
+`float_parse_doubleprec`, `float_format_accuracy`, `const_float`,
+`string_format_modulo`. At least `complex1` and the two `float_parse`
+tests trace to the port's float **parser** rounding one ulp low —
+`float("0.4")` is `0x3fd9999999999999`, CPython's is
+`0x3fd999999999999a` (same for `0.1`, `0.2`) — so `repr` of a correctly
+rounded `2/5` no longer round-trips to `0.4`. Not fixed yet.
+Smoke tests: 33/34 `OK` on volamos 0.16.0; `test_vfs_smoke.py` is the
+`getcwd` quirk above (passes with volamos#311).
 
 Last full vamos run, for comparison (2026-06-20, `standard`, dirs `basics
 float io import micropython extmod misc stress`): **752 pass / 40 fail / 223
