@@ -4,7 +4,8 @@
 > runbook (how to run each path, setup, gotchas) is on
 > [Amiga port testing](Amiga-port-testing); the per-phase design log is on
 > [Amiga port design](Amiga-port-design). Snapshot date: **2026-06-21**
-> (`standard` variant unless noted).
+> (`standard` variant unless noted). Host-side column re-measured under
+> volamos **2026-11-15**; vamos was retired that day.
 
 **Legend:** ✅ passes · ◐ runs and passes, but part of the surface is
 gated/stubbed on this host so full coverage needs the other path · ✗ fails
@@ -12,14 +13,17 @@ gated/stubbed on this host so full coverage needs the other path · ✗ fails
 
 ## Port-local smoke tests (`tests/ports/amiga/`)
 
-34 targeted smoke tests. All pass under vamos on the `standard` variant;
-the ◐ rows run cleanly but only fully exercise their live surface on
-Amiberry / real hardware (the test files accept either the vamos-stub or
+34 targeted smoke tests. Under volamos on the `standard` variant 33
+print `OK`; `test_vfs_smoke.py` fails on a volamos bug (`getcwd()`
+always `SYS:` — `CurrentDir()` doesn't update `pr_CurrentDir`; fixed by
+[volamos#311](https://github.com/sidick/volamos/pull/311)). The ◐
+rows run cleanly but only fully exercise their live surface on
+Amiberry / real hardware (the test files accept either the stub or
 live-success path, so the same file is portable to the Amiberry rig).
 
 ### Native / viper emitter
 
-| Test | Covers | vamos | Amiberry |
+| Test | Covers | volamos | Amiberry |
 |------|--------|:-----:|:--------:|
 | `test_native_nlr_smoke.py` | Phase 12a — `try`/`except`/`with` in native mode (register NLR) | ✅ | ✅ |
 | `test_native_nested_smoke.py` | Phase 12b — nested def / closure / generator (big-endian prelude index) | ✅ | ✅ |
@@ -28,12 +32,12 @@ live-success path, so the same file is portable to the Amiberry rig).
 
 ### Core runtime / port internals
 
-| Test | Covers | vamos | Amiberry |
+| Test | Covers | volamos | Amiberry |
 |------|--------|:-----:|:--------:|
 | `test_floatconv_smoke.py` | `floatconv.c` libgcc / libm wraps + NaN comparison | ✅ | ✅ |
 | `test_mem_smoke.py` | `alloc_vec`/`free_vec`, `peek_*`/`poke_*`, big-endian order, `MEMF_*` | ✅ | ✅ |
 | `test_library_proxy_smoke.py` | Phase 17 — `amiga.Library` + `.fd` trampoline (`lib_open`/`lib_call`/`lib_close`) | ✅ | ✅ |
-| `test_vfs_smoke.py` | `VfsAmiga` file I/O (open/read/write/seek/listdir/stat/rename/mkdir/chdir/errors) | ✅ | ✅ |
+| `test_vfs_smoke.py` | `VfsAmiga` file I/O (open/read/write/seek/listdir/stat/rename/mkdir/chdir/errors) | ✗ | ✅ |
 | `test_stdio_smoke.py` | `sys.stdin`/`stdout`/`stderr` — fd numbers, write guards, TextIOWrapper | ✅ | ✅ |
 | `test_json_smoke.py` | Port-local `modjson` — primitives/composites/escapes/round-trip | ✅ | ✅ |
 | `test_history_smoke.py` | Phase 24 — REPL history ring (`readline_history`/`readline_push_history`) | ✅ | ✅ |
@@ -44,56 +48,68 @@ live-success path, so the same file is portable to the Amiberry rig).
 | `test_amiga_execute_smoke.py` | `amiga.execute` (`dos.library SystemTagList()`) | ◐ | ✅ |
 | `test_workbench_smoke.py` | Phase 19 — `launched_from_workbench`/`wb_selected_files`/`tooltype` | ◐ | ✅ |
 
-`test_signal_smoke` ◐: vamos doesn't deliver `Signal`/`Wait` to the same
-task. `test_amiga_execute_smoke` ◐ / `test_workbench_smoke` ◐: vamos has
-no live `SystemTagList` command run / no `icon.library` + Workbench state.
+`test_signal_smoke` ◐: same-task `Signal`/`Wait` delivery hasn't been
+verified headless. `test_amiga_execute_smoke` ◐ / `test_workbench_smoke`
+◐: volamos has no Shell commands for `SystemTagList` to run
+(`execute()` returns -1) and always launches as a CLI process.
 
 ### AmigaOS API wrappers
 
-| Test | Covers | vamos | Amiberry |
+| Test | Covers | volamos | Amiberry |
 |------|--------|:-----:|:--------:|
 | `test_intuition_smoke.py` | Phase 30 — `intuition` requesters (arg-shape; modal dialog needs a screen) | ◐ | ✅ |
 | `test_asl_smoke.py` | Phase 31 — `asl.file_request` (arg-shape + `multi`+`save` guard; dialog needs HW) | ◐ | ✅ |
 | `test_rexx_polish.py` | Phase 32 — `rexx_exists`/`rexx_list`/`RexxClient` (live host needs a peer) | ◐ | ✅ |
-| `test_platform_smoke.py` | Phase 33 — `platform.*` + `amiga.*` accessors (`chipset`/`amiga_info` need `graphics.library`) | ◐ | ✅ |
+| `test_platform_smoke.py` | Phase 33 — `platform.*` + `amiga.*` accessors (`chipset`/`amiga_info` need `graphics.library`) | ✅ | ✅ |
 | `test_os_smoke.py` | Phase 34 — frozen `os.py`/`_ospath.py`, `chmod`/`getprotect`/`makedirs`/`walk` | ◐ | ✅ |
 | `test_os_envvar_smoke.py` | Phase 20 — `os.getenv`/`putenv`/`unsetenv` ↔ `ENV:` + `chmod` round-trip | ✅ | ✅ |
 | `test_icon_smoke.py` | Phase 35 — `_icon` registration, `WB*`, error paths, `new`→write→read round trip | ◐ | ✅ |
 | `test_catalog_smoke.py` | Phase 36 — `_catalog` registration, `language()`, error paths, `lookup` round trip | ◐ | ✅ |
 
-`◐` here: vamos stubs `intuition`/`asl` (no real screen), lacks
-`graphics.library`, partially stubs `SetProtection`, and has no real
-`icon.library` / `locale.library` so the round-trip blocks soft-pass.
+`◐` here: no real screen headless for the `intuition`/`asl` dialogs,
+no ARexx peer, `chmod` round trip only verified on Amiberry, and no
+`ENV:sys` default icons / catalog files, so the icon and catalog
+round-trip blocks soft-pass. `graphics.library` is present under
+volamos, so `platform` runs fully.
 
 ### Networking & TLS
 
-| Test | Covers | vamos | Amiberry |
+| Test | Covers | volamos | Amiberry |
 |------|--------|:-----:|:--------:|
-| `test_socket_smoke.py` | `socket` surface (constants; live I/O needs `bsdsocket.library`) | ◐ | ✅ |
+| `test_socket_smoke.py` | `socket` surface (constants; live I/O needs `bsdsocket.library` — `VOLAMOS_NET=1`) | ◐ | ✅ |
 | `test_select_smoke.py` | `select.poll()` surface + live `WaitSelect`-backed readiness / `POLLNVAL` over a socket | ◐ | ✅ |
 | `test_ssl_smoke.py` | `ssl.SSLContext` surface (constants; live handshake needs AmiSSL) | ◐ | ✅ |
 | `test_urequests_smoke.py` | Frozen `urequests` — `_parse_url`/`_quote`/`_urlencode`/verbs/`Response` (live fetch needs HW) | ✅ | ✅ |
-| `test_asyncio_smoke.py` | asyncio event loop — tasks/`sleep`/`gather`/`Event`/`Lock`/`wait_for` (vamos has no advancing clock, so the loop only runs live) | ◐ | ✅ |
+| `test_asyncio_smoke.py` | asyncio event loop — tasks/`sleep`/`gather`/`Event`/`Lock`/`wait_for` (soft-passes on a host whose clock doesn't advance; volamos's does) | ✅ | ✅ |
 
 ### extmod opt-ins (Phase 39)
 
-| Test | Covers | vamos | Amiberry |
+| Test | Covers | volamos | Amiberry |
 |------|--------|:-----:|:--------:|
-| `test_time_wallclock_smoke.py` | Step 1 — `time.time`/`time_ns`/`gmtime`/`localtime`/`mktime` (vamos: static surface only, no `GetSysTime`) | ◐ | ✅ |
+| `test_time_wallclock_smoke.py` | Step 1 — `time.time`/`time_ns`/`gmtime`/`localtime`/`mktime` (wall-clock checks gated on a post-2020 `time()`; volamos has a real clock) | ✅ | ✅ |
 | `test_hashlib_smoke.py` | Step 2 — `hashlib.md5`/`sha1`/`sha256` against canonical vectors | ✅ | ✅ |
 | `test_deflate_compress_smoke.py` | Step 3 — `deflate.DeflateIO` compress (RAW/ZLIB/GZIP round trip) | ✅ | ✅ |
 | `test_btree_smoke.py` | Step 4 — `btree` persistent K/V over a stream | ✅ | ✅ |
 
 > **One Amiga surface still lacks a targeted smoke test:** Ctrl+C interrupt
-> polling (`amiga_check_ctrl_c`, VM hook every 1024 bytecodes) — vamos
-> doesn't deliver a signal to the same task, so it can only be verified on
-> Amiberry / real hardware. It's exercised implicitly by every long-running
+> polling (`amiga_check_ctrl_c`, VM hook every 1024 bytecodes) — only
+> verified on Amiberry / real hardware so far. It's exercised implicitly by every long-running
 > test.
 
 ## Upstream suite (vamos, `standard`)
 
+> **volamos, 2026-11-15** (`standard` at `429ae97ed`; `basics float io
+> import micropython misc`; the four `unittest`-needing upstream tests
+> excluded): **723 pass**. Beyond the categories below, the only failures
+> are float: `complex1` (volamos's native math library — passes with the
+> WB 3.1.4 libraries via `--libs-dir`) and `float_parse`,
+> `float_parse_doubleprec`, `float_format_accuracy`, `const_float`,
+> `string_format_modulo`, which fail with the real libraries too
+> (port-side, untriaged). The table below is the last full **vamos**
+> snapshot, kept for comparison.
+
 Per-directory snapshot, driven through `run-tests.py` with
-`MICROPY_MICROPYTHON=tools/amiga-vamos-run.sh`. Full re-run **2026-06-21**
+`MICROPY_MICROPYTHON=tools/amiga-vamos-run.sh` (since removed). Full re-run **2026-06-21**
 after `MICROPY_LONGINT_IMPL_MPZ` (arbitrary-precision ints) plus the
 asyncio / select / ssl work landed (`cmdline/` not re-run — Unix-only):
 

@@ -4,12 +4,12 @@ Four paths to test the port, each suited to a different stage of work:
 
 | Method | When |
 |--------|------|
-| **vamos** (host-side, headless) | Day-to-day iteration; widest automated test coverage |
+| **volamos** (host-side, headless) | Day-to-day iteration; widest automated test coverage; every variant incl. FPU |
 | **Amiberry** (full emulation) | Real-AmigaOS behaviour — Workbench launch, `icon.library`, persistent history, anything `serial.device`-shaped. **Note: its 68881 FPU emulation mangles NaN** (see Copperline section) |
 | **Copperline** (full emulation, headless) | Independent Rust emulator with an **IEEE-correct FPU**; CLI/headless with serial→stdout capture. Useful as an FPU oracle and headless target — but its FPU instruction set is currently incomplete (see Copperline section) |
 | **CI** (cross-compile only) | Confirming a branch builds in the canonical container; produces release-style artefacts |
 
-For day-to-day work, vamos. For anything that needs Kickstart, an emulator. CI gives you the same binary you'd ship.
+For day-to-day work, volamos. For anything that needs Kickstart, an emulator. CI gives you the same binary you'd ship.
 
 > **Looking for what passes?** [Amiga port test status](Amiga-port-test-status)
 > is the at-a-glance table — every port-local smoke test, the upstream-suite
@@ -18,66 +18,95 @@ For day-to-day work, vamos. For anything that needs Kickstart, an emulator. CI g
 
 ---
 
-## 1. Vamos (recommended for iteration)
+## 1. volamos (recommended for iteration)
 
-`vamos` is the userspace 68k/AmigaOS emulator from the `amitools` package.
-It boots in milliseconds, has no GUI, and integrates with the standard
-`tests/run-tests.py` harness. Setup here assumes vamos is installed at
-`~/vamos/` and activated via `pipenv`.
+[volamos](https://github.com/sidick/volamos) is an API-level AmigaOS
+runtime written in Rust: it loads the hunk executable directly and
+dispatches library calls to native implementations, with no Kickstart.
+It starts in milliseconds, has no GUI, and integrates with the standard
+`tests/run-tests.py` harness. It replaced vamos (amitools) on
+2026-11-15; dated results further down this page that say "vamos" were
+measured under vamos.
+
+Setup: `cargo install --path crates/volamos --locked` from a volamos checkout
+(the wrappers find `volamos` on `PATH`, or set `VOLAMOS=/path/to/volamos`).
 
 ### Direct invocation
 
 ```sh
-cd ~/vamos
-pipenv run vamos --cpu 68020 \
+volamos --cpu 68020 \
     -V "mp:/path/to/micropython/tests" \
     --cwd mp:basics \
-    -- /path/to/build/micropython string1.py
+    ports/amiga/build-standard/micropython string1.py
 ```
 
-- `--cpu 68020` is **required** — vamos defaults to 68000, which faults
+- `--cpu 68020` is **required** — volamos defaults to 68000, which faults
   on `m68020` instructions.
-- `-V name:/host/path` mounts a host directory as an AmigaOS volume.
+- `-V name:/host/path` mounts a host directory as an AmigaOS volume;
+  `-a NAME:target[+target]` makes an assign.
 - `--cwd` sets cwd; with basename invocation, `sys.argv[0]` / `__file__`
   match host CPython exactly.
-- `--` separates vamos options from the binary's args.
+- Everything after the program is passed to it verbatim (no `--` needed).
+- `SYS:`, `C:`, `S:`, `LIBS:`, `DEVS:`, `ENVARC:`, `RAM:`, `T:`, `ENV:`
+  exist by default. `RAM:`/`T:`/`ENV:` are a fresh temp dir per run;
+  `SYS:` (and so `S:MicroPython.history`) persists under
+  `~/.volamos.d/volumes`.
+- `--snoop` logs every `OpenLibrary` / `Open` and whether it resolved —
+  the first thing to reach for when a test takes an unexpected path.
 
-### Driving `run-tests.py` via `tools/amiga-vamos-run.sh`
+### Driving `run-tests.py` via `ports/amiga/tools/amiga-volamos-run.sh`
 
-`tools/amiga-vamos-run.sh` is a `MICROPY_MICROPYTHON` wrapper. It mounts
-`tests/` as the internal `mp:` volume, points vamos's cwd at the test's
-directory, replaces the script argument with its basename, uses a private
-`--vols-base-dir` so parallel workers don't collide on the auto `RAM:`
-volume, and `-q` so vamos logs don't pollute captured stdout.
+`ports/amiga/tools/amiga-volamos-run.sh` is a `MICROPY_MICROPYTHON`
+wrapper. It mounts `tests/` as the internal `mp:` volume, points
+volamos's cwd at the test's directory, and replaces the script argument
+with its basename. volamos prints nothing of its own on stdout and gives
+each run private `RAM:`/`T:`/`ENV:`, so parallel workers don't collide.
 
 ```sh
-export MICROPY_MICROPYTHON="$(pwd)/tools/amiga-vamos-run.sh"
+export MICROPY_MICROPYTHON="$(pwd)/ports/amiga/tools/amiga-volamos-run.sh"
 cd tests
-./run-tests.py -d basics float io micropython misc
+./run-tests.py -j8 -d basics float io import micropython misc \
+    -e "inlineasm|machine_|thread|extmod/ussl|extmod/uasync|array_int_repr|array_limits_intbig|fun_code_lnotab|native_marshal"
 ```
 
-Exclude directories that can't run on Amiga (no socket-server harness
-under vamos, no asyncio in the port, no inline asm for non-68k targets,
-etc.):
+The last four excludes are upstream tests that need `unittest` on the
+target; the port has no `MICROPYPATH` equivalent to provide it, and
+run-tests aborts the whole run when it meets one.
+
+Pass manual invocations an **absolute** test path (`"$PWD/tests/…"`):
+only paths under `tests/` are rewritten to `mp:` + basename, and a
+relative path reaches AmigaDOS with `/` read as parent-directory.
+
+The `tests/ports/amiga/` smoke tests have no `.exp` files (run-tests
+would diff them against CPython, which can't import `_amiga`). They are
+self-checking — run each directly and look for a final `OK`:
 
 ```sh
-./run-tests.py -d basics float io micropython misc \
-    -e "inlineasm|machine_|thread|extmod/ussl|extmod/uasync"
+for t in tests/ports/amiga/test_*.py; do
+    ports/amiga/tools/amiga-volamos-run.sh "$PWD/$t" | tail -1
+done
 ```
+
+Environment knobs (both wrappers):
+
+| Variable | Effect |
+|----------|--------|
+| `AMIGA_VARIANT` | `standard` (default), `68020fpu`, `68040` |
+| `VOLAMOS_NET=1` | Enable `bsdsocket.library` over real host sockets |
+| `VOLAMOS_ARGS` | Extra volamos flags, e.g. `--snoop`, `--libs-dir DIR` |
+| `VOLAMOS` | volamos binary to run (default: `volamos` on `PATH`) |
 
 ### Variant selection
 
-`AMIGA_VARIANT=standard|68040` picks build + matching `--cpu`
-flag. Default is `standard`. (`68020fpu` builds 68881 instructions
-that vamos can't emulate, so it's Amiberry-only.)
+| `AMIGA_VARIANT` | volamos CPU |
+|-----------------|-------------|
+| `standard` | `--cpu 68020 --no-fpu` |
+| `68020fpu` | `--cpu 68020 --fpu` (68881/68882) |
+| `68040` | `--cpu 68040 --fpsp-emulate` — the FPSP stands in for 68040.library, which a real 68040 machine always has installed |
 
 ```sh
 AMIGA_VARIANT=68040 ./run-tests.py basics/string1.py
 ```
-
-`68020fpu` cannot run under vamos — it builds 68881 instructions and
-vamos has no 68881/68882 emulation. The wrapper detects this and exits
-with an explanation; test that variant under Amiberry or real hardware.
 
 ### Test-runner integration requirements
 
@@ -87,44 +116,81 @@ For `run-tests.py` to work against the Amiga binary, the port must:
   `-X emit=bytecode`; macOS adds `-X realtime`).
 - Return POSIX-style exit codes
   (`MICROPY_PYEXEC_ENABLE_EXIT_CODE_HANDLING (1)`).
-- Free `AllocVec`'d argv buffers before returning — vamos's
-  orphan-memory check makes the process exit non-zero otherwise.
+- Free `AllocVec`'d argv buffers before returning.
 
 All three are already in place.
 
-### Known vamos quirks
+### Real libraries instead of volamos's own
 
-- **Bebbo argv parser is broken** under vamos for multi-arg invocations;
-  `amiga_parse_args` parses `pr_Arguments` itself.
-- **`WaitForChar` returns 0 immediately** under vamos — the port uses
-  plain `FGetC` for console reads.
-- **`SetMode(fh, 1)` is a no-op** under vamos (it already delivers one
-  char at a time).
-- **No 68881 emulation** — see variant selection above.
-
-### REPL under vamos: `tools/amiga-vamos-repl.sh`
-
-Vamos doesn't translate `SetMode(stdin, 1)` to `tcsetattr` on the host
-TTY, so an interactive REPL launched naked sees the host shell's cooked
-mode (cursor keys echoed as `^[[D`, bytes only delivered on newline).
-`tools/amiga-vamos-repl.sh` flips the host TTY into raw / no-echo /
-no-isig before launching vamos and restores the original mode on exit.
+Disk libraries that volamos doesn't implement natively load for real
+from `LIBS:` (so e.g. an AmiSSL install laid out under `LIBS:` is picked
+up as-is). To replace a library volamos *does* implement natively, pass
+`--libs-dir` — any library whose filename matches is loaded from there
+instead:
 
 ```sh
-tools/amiga-vamos-repl.sh                       # standard variant
-AMIGA_VARIANT=68040 tools/amiga-vamos-repl.sh
+VOLAMOS_ARGS="--libs-dir $HOME/amiga/wb314/full/Libs" ./run-tests.py float/complex1.py
+```
+
+This is the A/B to run before blaming the port for a float difference.
+
+### Known volamos quirks (volamos 0.16.0)
+
+- **`os.getcwd()` always returns `SYS:`.** `CurrentDir()` tracks the new
+  directory internally but doesn't write the fake Process's
+  `pr_CurrentDir`, which the port reads. `chdir` itself works (relative
+  opens land in the right place). Makes `test_vfs_smoke.py` fail.
+  volamos bug; [volamos#311](https://github.com/sidick/volamos/pull/311)
+  fixes it for `chdir`, but the *initial* `pr_CurrentDir` from `--cwd` is
+  still 0, so `getcwd()` before any `chdir` still reads `SYS:`.
+- **`icon.library` calls abort the run** on volamos `main` since #300:
+  the library now opens as a stub, and the first unimplemented vector
+  (`GetDiskObject`, -78) exits volamos with status 98. Breaks
+  `test_icon_smoke.py` on volamos builds newer than 0.16.0 until those
+  vectors are implemented.
+- **Native `mathieeedoub*` libraries differ from the real ones** in the
+  last ulp in places: `float/complex1.py` fails with them and passes
+  with the WB 3.1.4 libraries via `--libs-dir` (above).
+- **`SetMode(fh, 1)` doesn't change the host TTY** — see the REPL
+  wrapper below.
+- **No real Shell commands**: `amiga.execute()` returns -1.
+- **`bsdsocket.library` is off unless `VOLAMOS_NET=1`**, so socket /
+  select / ssl tests take their "no TCP stack" path by default.
+
+### REPL under volamos: `ports/amiga/tools/amiga-volamos-repl.sh`
+
+volamos doesn't translate `SetMode(stdin, 1)` to `tcsetattr` on the host
+TTY, so an interactive REPL launched naked sees the host shell's cooked
+mode (cursor keys echoed as `^[[D`, bytes only delivered on newline).
+`ports/amiga/tools/amiga-volamos-repl.sh` flips the host TTY into raw /
+no-echo / no-isig before launching volamos and restores the original
+mode on exit.
+
+```sh
+ports/amiga/tools/amiga-volamos-repl.sh                       # standard variant
+AMIGA_VARIANT=68040 ports/amiga/tools/amiga-volamos-repl.sh
 ```
 
 Pipe input is unaffected; only interactive sessions need the wrapper.
 
 ### Suite results
 
-The per-directory pass/skip/fail breakdown, the 31-test smoke matrix, and
+The per-directory pass/skip/fail breakdown, the smoke matrix, and
 the remaining real-hardware failures (genuine gaps vs platform differences)
 live on the [Amiga port test status](Amiga-port-test-status) scoreboard.
 
-Latest full vamos re-run (2026-06-20, `standard`, dirs `basics float io
-import micropython extmod misc stress`): **752 pass / 40 fail / 223
+First volamos sweep (2026-11-15, `standard` at `429ae97ed`, dirs `basics
+float io import micropython misc`, unittest tests excluded): **723 pass**.
+The failures beyond the documented categories (`struct1`, viper
+`ptr16`/`ptr32` boundary, `argv`/`import_file`/`sys_path` harness
+artifacts) are all float: `complex1` (volamos math library, above) and
+`float_parse`, `float_parse_doubleprec`, `float_format_accuracy`,
+`const_float`, `string_format_modulo`, which fail with the real WB 3.1.4
+math libraries too — port-side soft-float precision, not triaged yet.
+Smoke tests: 33/34 `OK`; `test_vfs_smoke.py` is the `getcwd` quirk above.
+
+Last full vamos run, for comparison (2026-06-20, `standard`, dirs `basics
+float io import micropython extmod misc stress`): **752 pass / 40 fail / 223
 self-skip, no regressions** — every failure is a documented category
 (platform difference, vamos emulation gap, or Unix-port-only cmdline test).
 Excluding those, **4 individual tests fail** as real platform differences
@@ -226,7 +292,7 @@ oddities:
 
 Use Amiberry when behaviour needs Kickstart — Workbench launch, the icon
 / datatypes / intuition libraries, 68881 FPU, persistent REPL history in
-`S:`, anything where AmigaDOS shell quirks matter, anything where vamos
+`S:`, anything where AmigaDOS shell quirks matter, anything where volamos
 "close enough" isn't.
 
 One-shot scripted runs use a startup hook: `S:user-startup` runs
@@ -477,7 +543,7 @@ failures. Post-hardening it's trustworthy, bar the heap-exhaustion tests.)
 
 </details>
 
-### On-device test runner: `tools/amiga-runtests.py`
+### On-device test runner: `ports/amiga/tools/amiga-runtests.py`
 
 The on-device runner walks a single test directory, runs each `.py` test
 via `amiga.execute("micropython … >T:…")`, and compares the captured
@@ -490,7 +556,7 @@ Upstream only ships `.exp` files where MicroPython output is *expected*
 to differ from CPython. Generate the rest first:
 
 ```sh
-tools/amiga-gen-exp.py tests/basics tests/float tests/io \
+ports/amiga/tools/amiga-gen-exp.py tests/basics tests/float tests/io \
     tests/import tests/micropython tests/misc tests/cmdline tests/stress
 ```
 
@@ -511,8 +577,8 @@ trap) rather than a clean Python `RuntimeError`.
 ```
 1> Stack 32768
 1> cd py0:
-1> micropython tools/amiga-runtests.py tests/basics
-1> micropython tools/amiga-runtests.py tests/float T:my-results/
+1> micropython ports/amiga/tools/amiga-runtests.py tests/basics
+1> micropython ports/amiga/tools/amiga-runtests.py tests/float T:my-results/
 ```
 
 The second argument is the result directory (default `T:mp-test-results/`).
@@ -553,17 +619,17 @@ captured output needs the same normalisation:
 diff <(tr -d '\r' < captured.out) reference.exp
 ```
 
-### Variants that need Amiberry, not vamos
+### Variants and surfaces that need a full-Kickstart emulator
 
-- **`68020fpu`** — needs 68881; vamos has no 68881/68882 emulation.
-  Caveat: Amiberry's 68881 mangles NaN (see Copperline section), so NaN
-  *edge cases* on the FPU build can't be validated under Amiberry either —
-  only ordinary FPU codegen. Copperline has the correct FPU but currently
-  can't run the FPU binary ([Copperline#45](https://github.com/LinuxJedi/Copperline/issues/45)).
-- **Workbench launch** — `WBStartup`, `icon.library`, tooltype handling.
-  Vamos has no `icon.library`.
-- **AmiSSL** (Phase 28) — needs Kickstart and a real
-  `amisslmaster.library` install (see SSL section below).
+- **`68020fpu` NaN edge cases** — ordinary FPU codegen runs under
+  volamos (`AMIGA_VARIANT=68020fpu`). Amiberry's 68881 mangles NaN (see
+  Copperline section), so NaN *edge cases* on the FPU build can't be
+  validated under Amiberry either. Copperline has the correct FPU but
+  currently can't run the FPU binary
+  ([Copperline#45](https://github.com/LinuxJedi/Copperline/issues/45)).
+- **Workbench launch** — `WBStartup`, tooltype handling. volamos always
+  runs the binary as a CLI process.
+- **AmiSSL** (Phase 28) — see SSL section below.
 
 ### SSL tests (Phase 28)
 
@@ -625,7 +691,7 @@ diagnostic log.
 
 #### Upstream extmod/ssl* and tls* tests
 
-`tools/amiga-runtests.py` does not gate these out, so they run
+`ports/amiga/tools/amiga-runtests.py` does not gate these out, so they run
 when the on-device runner walks `extmod/`. A handful require
 features we don't yet expose (`ssl.wrap_socket` module-level
 legacy form, `cadata=` parameter, server-mode handshake against a
@@ -636,10 +702,9 @@ pass.
 ### Intuition requester dialogs (Phase 30)
 
 `tests/ports/amiga/test_intuition_smoke.py` covers the module-registration
-and argument-validation surface; it runs under vamos and prints `OK`
-on success. The actual modal dialog can't be tested headlessly —
-vamos's `intuition.library` stub is a no-op print, and the requester
-needs a real public screen.
+and argument-validation surface; it runs headless (volamos) and prints
+`OK` on success. The actual modal dialog can't be tested headlessly —
+the requester needs a real public screen.
 
 For end-to-end visual confirmation under Amiberry, from the REPL:
 
@@ -664,7 +729,7 @@ failure, not a missing screen).
 
 `tests/ports/amiga/test_asl_smoke.py` covers the module-registration,
 arg-shape validation, and the `multi=True` + `save=True`
-ValueError guard; it runs under vamos and prints `OK` on success.
+ValueError guard; it runs headless (volamos) and prints `OK` on success.
 The actual file-pick dialog needs Amiberry or real hardware.
 
 For end-to-end visual confirmation:
@@ -693,7 +758,7 @@ the dialog works even from a default-stack shell prompt — no
 ### ARexx polish (Phase 32)
 
 `tests/ports/amiga/test_rexx_polish.py` covers the C-primitive +
-Python-facade surface area; it runs under vamos and prints `OK`.
+Python-facade surface area; it runs headless (volamos) and prints `OK`.
 Real driving of an ARexx host needs `rexxsyslib.library` and a
 running peer, so it lives under Amiberry / real hardware.
 
@@ -727,9 +792,9 @@ shape for single sends.
 
 `tests/ports/amiga/test_platform_smoke.py` covers the CPython-shaped
 `platform` surface plus the underlying `amiga.*` accessors; it
-runs under vamos. `platform.amiga_info()` and `amiga.chipset()`
-need `graphics.library` (not stubbed by vamos) and are skipped
-when that fails.
+runs under volamos. `platform.amiga_info()` and `amiga.chipset()`
+need `graphics.library` (volamos provides one; `chipset()` reports
+`OCS`) and are skipped when it can't be opened.
 
 For end-to-end confirmation under Amiberry:
 
@@ -753,10 +818,9 @@ not total installed.
 frozen `os.py` / `_ospath.py` extensions: module assembly via
 `from uos import *`, the `_osamiga` re-exports (`chmod`,
 `getprotect`, `FIBF_*`), `makedirs`, `walk`, and every `os.path`
-helper. Under vamos the test also round-trips `makedirs` / `walk`
-against `RAM:` (vamos's RAM disk maps to a host temp directory).
-`chmod` round-tripping only fully exercises on Amiberry because
-vamos's `SetProtection` is a partial stub.
+helper. Headless, the test also round-trips `makedirs` / `walk`
+against `RAM:` (volamos maps it to a per-run host temp directory).
+`chmod` round-tripping is only verified end-to-end on Amiberry.
 
 For interactive REPL confirmation under Amiberry:
 
@@ -790,8 +854,9 @@ non-DiskObject to `write`, unknown type code to `new`, non-dict
 `tooltypes` kwarg), and -- when the host can satisfy
 `GetDefDiskObject` (i.e. `ENV:sys/def_project.info` is reachable) --
 a full `new()` → mutate → `write()` → `read()` round trip against
-`RAM:`. Vamos soft-passes the round trip when `ENV:sys` defaults
-aren't available; Amiberry exercises it end-to-end.
+`RAM:`. The test soft-passes the round trip when `ENV:sys` defaults
+aren't available (the case under volamos); Amiberry exercises it
+end-to-end.
 
 For interactive REPL confirmation under Amiberry:
 
@@ -856,10 +921,10 @@ emitter commit (`42beaaeca`, Phase 12).
 
 **One Amiga-specific surface remains without a targeted smoke
 test:** Ctrl+C interrupt polling (`amiga_check_ctrl_c` invoked by
-the VM hook every 1024 bytecodes). vamos's `exec.library`
-`Signal` / `Wait` emulation doesn't deliver signals to the same
-task, so the round trip can only be verified on Amiberry / real
-hardware. The hook itself is exercised implicitly by every test
+the VM hook every 1024 bytecodes). It was never verifiable under
+vamos, whose `Signal` / `Wait` didn't deliver to the same task, and
+hasn't been checked under volamos; verify the round trip on
+Amiberry / real hardware. The hook itself is exercised implicitly by every test
 that loops more than 1024 bytecodes without crashing.
 
 ### Catalog lookup (Phase 36)
@@ -868,8 +933,8 @@ that loops more than 1024 bytecodes without crashing.
 module registration, the `language()` accessor, error paths
 (missing catalog, missing `name`, non-str `language` kwarg), the
 context-manager surface, and -- when the host can satisfy a
-catalog open -- a `lookup` round trip. Vamos has no real
-`locale.library`, so it soft-passes the round-trip block;
+catalog open -- a `lookup` round trip. Without a catalog file to
+open (the case under volamos) it soft-passes the round-trip block;
 Amiberry covers it end-to-end against `Sys/monitors.catalog`.
 
 For interactive REPL confirmation under Amiberry:
@@ -963,12 +1028,12 @@ copperline --config python.toml --benchmark-until 35 --noaudio
 copperline --config python.toml --screenshot-after 18 shot.png --noaudio
 ```
 
-### Running a test *directory*: `tools/amiga-copperline-runtests.sh`
+### Running a test *directory*: `ports/amiga/tools/amiga-copperline-runtests.sh`
 
 For a whole test directory there's a host-side wrapper that does the full
 loop — stage a bootable volume from the Workbench install, generate `.exp`
 into the staged copy (host CPython), run the on-device
-`tools/amiga-runtests.py` against it under `-X serialdebug`, watch stdout
+`ports/amiga/tools/amiga-runtests.py` against it under `-X serialdebug`, watch stdout
 for the per-suite summary, then stop the emulator and report:
 
 ```sh
@@ -1026,19 +1091,19 @@ all four variants sequentially. Each binary uploads as a separate
 artifact named `micropython-amiga-<variant>-<ref>-<sha>`.
 
 CI does not run the test suite — it's a cross-compile gate plus an
-artefact producer. Functional testing happens locally against vamos /
-Amiberry.
+artefact producer. Functional testing happens locally against volamos /
+Copperline / Amiberry.
 
-### Local mirror: `tools/amiga-build.sh`
+### Local mirror: `ports/amiga/tools/amiga-build.sh`
 
 Runs the same image with the same commands, so local and CI binaries are
 bit-identical:
 
 ```sh
-tools/amiga-build.sh                   # all four variants
-tools/amiga-build.sh standard          # one
-tools/amiga-build.sh standard 68040    # several
-tools/amiga-build.sh clean             # clean all build dirs
+ports/amiga/tools/amiga-build.sh                   # all four variants
+ports/amiga/tools/amiga-build.sh standard          # one
+ports/amiga/tools/amiga-build.sh standard 68040    # several
+ports/amiga/tools/amiga-build.sh clean             # clean all build dirs
 ```
 
 Files are written as the host user (via `--user`), not root.
@@ -1048,23 +1113,29 @@ Files are written as the host user (via `--user`), not root.
 ## Quick reference
 
 ```sh
-# Full vamos sweep against the standard variant
-cd ports/amiga && make
-export MICROPY_MICROPYTHON="$(pwd)/../../tools/amiga-vamos-run.sh"
-cd ../../tests
-./run-tests.py -d basics float io import micropython misc \
-    -e "inlineasm|machine_|thread|extmod/ussl|extmod/uasync"
+# Full volamos sweep against the standard variant (from the repo root)
+ports/amiga/tools/amiga-build.sh standard
+export MICROPY_MICROPYTHON="$(pwd)/ports/amiga/tools/amiga-volamos-run.sh"
+cd tests
+./run-tests.py -j8 -d basics float io import micropython misc \
+    -e "inlineasm|machine_|thread|extmod/ussl|extmod/uasync|array_int_repr|array_limits_intbig|fun_code_lnotab|native_marshal"
+cd ..
 
-# Interactive REPL under vamos
-tools/amiga-vamos-repl.sh
+# Port-local smoke tests (self-checking; last line should be OK)
+for t in tests/ports/amiga/test_*.py; do
+    ports/amiga/tools/amiga-volamos-run.sh "$PWD/$t" | tail -1
+done
+
+# Interactive REPL under volamos
+ports/amiga/tools/amiga-volamos-repl.sh
 
 # Generate .exp files for on-device runner
-tools/amiga-gen-exp.py tests/basics tests/float tests/io tests/import \
+ports/amiga/tools/amiga-gen-exp.py tests/basics tests/float tests/io tests/import \
     tests/micropython tests/misc tests/cmdline tests/stress
 
 # Then boot Amiberry, `Stack 32768`, `cd py0:`, and
-# `micropython tools/amiga-runtests.py tests/basics`
+# `micropython ports/amiga/tools/amiga-runtests.py tests/basics`
 
 # CI-identical build all variants
-tools/amiga-build.sh
+ports/amiga/tools/amiga-build.sh
 ```

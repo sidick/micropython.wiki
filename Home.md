@@ -13,7 +13,7 @@ in the source tree.
   decisions, the phase-status table (each phase links to its own page),
   investigation items, and known limitations.
 - [Amiga port testing](Amiga-port-testing) — full testing runbook
-  (vamos, Amiberry, CI; install paths, exclude lists, suite snapshot,
+  (volamos, Copperline, Amiberry, CI; install paths, exclude lists, suite snapshot,
   known-good failures, soft-float library bugs, on-device runner setup).
 - [Amiga port test status](Amiga-port-test-status) — at-a-glance scoreboard:
   every port-local smoke test, the upstream-suite snapshot, and the

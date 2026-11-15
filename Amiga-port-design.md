@@ -129,18 +129,18 @@ is avoiding broken promises about strict portability.
 bebbo's GCC (`m68k-amigaos-gcc`), GCC 6.5.0b. Produces native AmigaOS HUNK
 executables.
 
-**Recommended: container-based build.** `tools/amiga-build.sh` runs the
+**Recommended: container-based build.** `ports/amiga/tools/amiga-build.sh` runs the
 build inside `stefanreinauer/amiga-gcc:latest` — the same image CI uses,
 so local and CI binaries are bit-identical. Output lands in the standard
-`ports/amiga/build-<variant>/` paths so `tools/amiga-vamos-run.sh` and
+`ports/amiga/build-<variant>/` paths so `ports/amiga/tools/amiga-volamos-run.sh` and
 friends find the binaries unchanged. Files are written as the host user
 (via `--user`), not root.
 
 ```sh
-tools/amiga-build.sh                   # all four variants
-tools/amiga-build.sh standard          # one
-tools/amiga-build.sh standard 68040    # several
-tools/amiga-build.sh clean             # clean all build dirs
+ports/amiga/tools/amiga-build.sh                   # all four variants
+ports/amiga/tools/amiga-build.sh standard          # one
+ports/amiga/tools/amiga-build.sh standard 68040    # several
+ports/amiga/tools/amiga-build.sh clean             # clean all build dirs
 ```
 
 **Native install (alternative).** Install from
@@ -156,7 +156,7 @@ export PATH=/opt/amiga/bin:$PATH
 `make min` does *not* install C library headers and cannot compile MicroPython.
 Always use `all` or at minimum `clib2 ndk`. Don't interleave native and
 container builds in the same `mpy-cross/build/` without running
-`tools/amiga-build.sh clean` first — the host and Linux mpy-cross binaries
+`ports/amiga/tools/amiga-build.sh clean` first — the host and Linux mpy-cross binaries
 share that path and aren't compatible.
 
 ### Exception handling (NLR)
@@ -429,7 +429,7 @@ from openssl_consts import (
    `pip install`s? Probably `tools/` for parity with the
    existing tools — they all assume the bebbo cross-gcc is
    on `PATH` anyway, so the docker wrapper
-   (`tools/amiga-build.sh`) gives a clean way to run it.
+   (`ports/amiga/tools/amiga-build.sh`) gives a clean way to run it.
 5. **Cross-host portability.** Does the tool need to work on
    AmigaOS itself (so a user with sas/c or vbcc on-box can
    regenerate their own module from a stock C header), or is
@@ -498,7 +498,7 @@ line with the canonical project conventions in
 [`CODECONVENTIONS.md`](https://github.com/micropython/micropython/blob/master/CODECONVENTIONS.md).
 Nothing user-visible changed; the diff was structural / cosmetic.
 
-- **`tools/amiga-structgen.py`** (new). Completes the trio with
+- **`ports/amiga/tools/amiga-structgen.py`** (new). Completes the trio with
   `amiga-fdgen.py` (parses `.fd` files into LVO + register tables)
   and `amiga-taggen.py` (compiles tag macros to resolve their
   `TAG_USER + N` IDs). The new tool emits `offsetof()` / `sizeof()`
@@ -545,18 +545,18 @@ failure lists is empty).
 
 Four paths, each for a different stage:
 
-- **vamos** (host, headless) — day-to-day iteration; widest automated
+- **volamos** (host, headless) — day-to-day iteration; widest automated
   coverage via `tests/run-tests.py` driven through
-  `tools/amiga-vamos-run.sh`. Current snapshot under the `standard`
-  variant: ~722 pass / ~256 self-skip / ~75 fail out of 1053 files, of
-  which only 4 are real platform differences (m68k struct alignment,
-  long-double precision); the rest are Phase-12 native/viper gaps,
-  Unix-port-specific cmdline tests, or vamos emulation gaps.
+  `ports/amiga/tools/amiga-volamos-run.sh`, for every variant including
+  the FPU builds. Replaced vamos on 2026-11-15; first sweep (`standard`,
+  `basics float io import micropython misc`) is 723 pass, with the
+  failures beyond the documented platform differences all float
+  precision — see the [scoreboard](Amiga-port-test-status).
 - **Amiberry** (full emulation) — anything needing Kickstart: Workbench
   launch, `icon.library`, 68881 FPU (the `68020fpu` variant), persistent
-  REPL history, real AmiSSL. On-device runner `tools/amiga-runtests.py`
+  REPL history, real AmiSSL. On-device runner `ports/amiga/tools/amiga-runtests.py`
   walks a test dir and diffs against `.exp` files pre-generated on the
-  host via `tools/amiga-gen-exp.py`. Caveat: its emulated 68881 mangles
+  host via `ports/amiga/tools/amiga-gen-exp.py`. Caveat: its emulated 68881 mangles
   NaN, so NaN edge cases (`math.isnan`, `pow(-1, NaN)`, …) read wrong on
   the FPU build — an emulator defect, not a port bug; real silicon is
   fine.
